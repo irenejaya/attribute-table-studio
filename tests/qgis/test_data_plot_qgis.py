@@ -799,6 +799,7 @@ class DataPlotTests(unittest.TestCase):
         # Visualize Statistics and Pivot Table: its menu lists the plot types
         exp = self.plugin.open_explorer(self.layer)
         self.assertTrue(H.wait_for(lambda: exp._has_result and not exp.runner.busy))
+        exp.plot_btn.menu().aboutToShow.emit()            # filled when it first opens
         items = [a for a in exp.plot_btn.menu().actions() if not a.isSeparator()]
         self.assertEqual([a.text().split("  (")[0] for a in items[:len(P.TYPES)]],
                          [label for _k, label in P.TYPES])
@@ -1231,6 +1232,131 @@ class DataPlotTests(unittest.TestCase):
         self.assertEqual([o["kind"] for o in again["objects"]],
                          ["text", "hline", "arrow", "picture"])
         self.assertEqual(again["objects"][3]["data"], saved[3]["data"])
+
+    def test_21_every_control_used_as_a_person_would(self):
+        """Every box, tick, number box, text box and button of the settings
+        card, and of Edit plot's card for the canvas, a series, a line and
+        each object, for every plot type: no error, no freeze, the card
+        always there (the card is read again after each control, as one may
+        lay it out again)."""
+        import traceback
+        from qgis.PyQt.QtCore import QCoreApplication
+        from qgis.PyQt.QtTest import QTest
+        from qgis.PyQt.QtWidgets import (QAbstractSpinBox, QCheckBox, QComboBox, QLineEdit,
+                                         QPlainTextEdit, QWidget)
+        from qgis.gui import QgsColorButton, QgsMapLayerComboBox
+        errors = []
+        old_hook = sys.excepthook
+        sys.excepthook = lambda t, v, tb: errors.append(
+            "".join(traceback.format_exception(t, v, tb)))
+        setup = {"scatter": dict(x="SCORE_MAX", y="SCORE_MIN"),
+                 "line": dict(x="SURVEY_DATE", fields=["SCORE_MAX"], agg="mean"),
+                 "bar": dict(x="LAND_USE"), "combo": dict(x="SURVEY_DATE"),
+                 "pie": dict(category="LAND_USE"), "histogram": dict(x="SCORE_MAX"),
+                 "box": dict(fields=["SCORE_MAX"], split="LAND_USE"),
+                 "matrix": dict(fields=["SCORE_MAX", "SCORE_MIN", "SCORE_2Y"]),
+                 "qq": dict(x="SCORE_MAX"), "heat": dict(x="LAND_USE", y="SURVEY_DATE"),
+                 "calendar": dict(x="SURVEY_DATE"), "clock": dict(x="SURVEY_DATE")}
+        kinds = (QAbstractButton, QComboBox, QAbstractSpinBox, QLineEdit, QPlainTextEdit)
+
+        def pump():
+            for _ in range(3):
+                QCoreApplication.processEvents()
+
+        def alive(w):
+            try:
+                return w.isVisible() and w.isEnabled()
+            except RuntimeError:
+                return False
+
+        def act(w):
+            if isinstance(w, QgsMapLayerComboBox):
+                return
+            if isinstance(w, QgsColorButton):
+                w.setColor(QColor("#8844aa"))
+            elif isinstance(w, QComboBox):
+                for i in sorted({1 % max(w.count(), 1), w.count() - 1, 0}):
+                    if alive(w) and 0 <= i < w.count():
+                        w.setCurrentIndex(i)
+                        pump()
+            elif isinstance(w, QCheckBox):
+                w.click()
+                pump()
+                if alive(w):
+                    w.click()
+            elif isinstance(w, QAbstractSpinBox):
+                w.stepUp()
+                pump()
+                if alive(w):
+                    w.stepDown()
+            elif isinstance(w, QLineEdit):
+                if not isinstance(w.parent(), (QAbstractSpinBox, QComboBox)):
+                    w.setText("5")
+                    w.editingFinished.emit()
+            elif isinstance(w, QPlainTextEdit):
+                w.setPlainText("Every control")
+            elif isinstance(w, QAbstractButton):
+                if w.menu() is None and not w.text().strip().endswith("…"):
+                    w.click()
+            pump()
+
+        def sweep():
+            i = 0
+            while i < 400:
+                card = panel.props.widget()
+                self.assertIsNotNone(card)
+                found = [w for w in card.findChildren(QWidget) if isinstance(w, kinds)]
+                if i >= len(found):
+                    break
+                w = found[i]
+                i += 1
+                if alive(w):
+                    try:
+                        act(w)
+                    except RuntimeError:                  # laid out again meanwhile
+                        pass
+                    H.settle(0.02)
+            H.settle(0.1)
+            self.assertTrue(H.wait_for(lambda: ready(panel), 60))
+
+        def click(view, x, y):
+            QTest.mouseClick(view, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                             QPoint(int(x), int(y)))
+            H.settle(0.03)
+
+        panel = self.panel()
+        orig_question = QMessageBox.question
+        QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.StandardButton.Discard)
+        try:
+            for kind, _label in P.TYPES:
+                self.make(panel, kind, **setup[kind])
+                sweep()
+                panel.edit_btn.click()
+                H.settle(0.1)
+                view, geo = panel.view, panel.view._geo
+                plot = geo["plot"]
+                spots = [(plot.right() - 3, plot.top() + 3)]
+                spots += [((a + b) / 2, y) for y, a, b in geo.get("grid_h", [])[:1]]
+                spots += [(r.center().x(), r.center().y()) for r, _i, _s in geo["items"][:1]]
+                for path, _k, _l, _t in geo.get("lines", [])[:1]:
+                    pt = path.pointAtPercent(0.5)
+                    spots.append((pt.x(), pt.y()))
+                for x, y in spots:
+                    click(view, x, y)
+                    sweep()
+                for obj in ("text", "hline", "vline", "arrow"):
+                    panel.add_object(obj)
+                    click(view, plot.center().x(), plot.center().y())
+                    sweep()
+                for _u in range(panel._hist_i):
+                    panel.undo_edit()
+                panel.edit_btn.click()                    # unsaved: Discard
+                self.assertFalse(panel._editing)
+                self.assertTrue(H.wait_for(lambda: ready(panel), 60))
+        finally:
+            QMessageBox.question = orig_question
+            sys.excepthook = old_hook
+        self.assertEqual(errors, [], "\n".join(errors[:3]))
 
 if __name__ == "__main__":
     H.run_tests(APP)

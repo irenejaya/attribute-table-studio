@@ -1109,7 +1109,7 @@ class PivotPanel(QWidget):
         captured["expression"] = expr
 
         def work(job, s=spec_scan, idxs=idxs, needed=needed, spec=spec):
-            ids, cols = scan(s, job, idxs, True)
+            ids, cols = scan(s, job, idxs, True, urgent=False)
             job.check()
             records = zip(ids, zip(*cols)) if cols else ((i, ()) for i in ids)
             return P.compute(records, needed, spec, kinds, cell_limit=limit,

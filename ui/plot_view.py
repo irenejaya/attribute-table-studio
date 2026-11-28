@@ -1682,18 +1682,47 @@ class PlotView(QWidget):
                 p.setBrush(Qt.BrushStyle.NoBrush)
                 p.drawRect(rect.adjusted(-2, -2, 2, 2))
             if b.out_values is not None and len(b.out_values):
-                sel_rows = m.sel_mask[b.out_rows] if m.sel_mask is not None and \
-                    len(m.sel_mask) else np.zeros(len(b.out_rows), dtype=bool)
-                for j, (v, picked) in enumerate(zip(b.out_values.tolist(), sel_rows.tolist())):
-                    if ya.log and v <= 0:
-                        continue
-                    y = ya.map(v)
-                    c = QColor(m.sel_colour) if picked else colour
-                    p.setPen(QPen(QColor(c).darker(150), 1.1))
-                    p.setBrush(c)
-                    p.drawEllipse(QPointF(cx, y), 3.2, 3.2)
-                    self._geo["items"].append((QRectF(cx - 5, y - 5, 10, 10), k, j))
+                self._paint_outliers(p, plot, ya, b, k, cx, colour, ratio, vector)
         p.restore()
+
+    def _paint_outliers(self, p, plot, ya, b, k, cx, colour, ratio, vector):
+        """The outliers of box *k* at *cx*: one point per half pixel of
+        height (thousands of outliers share a spot), drawn from a ready-made
+        image; selected ones on top in the selection colour.  Each spot can
+        be clicked (it picks an outlier there)."""
+        m = self.model
+        vals = np.asarray(b.out_values, dtype=np.float64)
+        ok = np.isfinite(vals)
+        if ya.log:
+            ok &= vals > 0
+        idx = np.flatnonzero(ok)
+        ys = ya.map_np(vals[idx])
+        inside = (ys >= plot.top() - 4) & (ys <= plot.bottom() + 4)
+        idx, ys = idx[inside], ys[inside]
+        if not len(idx):
+            return
+        if m.sel_mask is not None and len(m.sel_mask):
+            picked = m.sel_mask[np.asarray(b.out_rows)[idx]]
+        else:
+            picked = np.zeros(len(idx), dtype=bool)
+        key = np.round(ys * 2.0).astype(np.int64)
+        for flag, c in ((False, colour), (True, QColor(m.sel_colour))):
+            part = np.flatnonzero(picked == flag)
+            if not len(part):
+                continue
+            order = part[np.argsort(key[part], kind="stable")]   # the first outlier of each spot
+            keys = key[order]
+            first = order[np.r_[True, keys[1:] != keys[:-1]]].tolist()
+            if vector:
+                for j in first:
+                    draw_marker(p, "circle", QPointF(cx, float(ys[j])), 6.4, c)
+            else:
+                pm, half = self._sprite(c, 6.4, ratio, "circle")
+                for j in first:
+                    p.drawPixmap(QPointF(cx - half, float(ys[j]) - half), pm)
+            for j in first:
+                y = float(ys[j])
+                self._geo["items"].append((QRectF(cx - 5, y - 5, 10, 10), k, int(idx[j])))
 
     # ---- QQ plot: a scatter plot with a reference line -------------------
     def _paint_qq_reference(self, p):
@@ -2433,7 +2462,7 @@ class PlotView(QWidget):
         m, d = self.model, self.model.data
         if m.kind == "scatter":
             hit = self._scatter_hit(pos)
-            return np.unique(d.rows[hit[0]]) if hit is not None else None
+            return P.unique_rows(d.rows[hit[0]]) if hit is not None else None
         if m.kind == "pie":
             i = self._wedge_at(pos)
             return P.pie_rows(d, m.table, [i]) if i is not None else None
@@ -2487,7 +2516,7 @@ class PlotView(QWidget):
             x0, x1 = sorted((xa.value_at(a.x()), xa.value_at(b.x())))
             y0, y1 = sorted((ya.value_at(a.y()), ya.value_at(b.y())))
             mask = (d.x >= x0) & (d.x <= x1) & (d.y >= y0) & (d.y <= y1)
-            return np.unique(d.rows[mask])
+            return P.unique_rows(d.rows[mask], len(m.table) if m.table is not None else None)
         if m.kind == "scatter":
             d = m.data
             x0, x1 = sorted((xa.value_at(a.x()), xa.value_at(b.x())))
@@ -2509,7 +2538,7 @@ class PlotView(QWidget):
                              and rect.right() >= lo and rect.left() <= hi})
             if not picked:
                 return None
-            return np.unique(np.concatenate([m.data.boxes[i].rows for i in picked]))
+            return P.unique_rows(np.concatenate([m.data.boxes[i].rows for i in picked]))
         picked = sorted({i for rect, i, _s in items
                          if rect.right() >= lo and rect.left() <= hi})
         if not picked:
@@ -2520,7 +2549,7 @@ class PlotView(QWidget):
         m, d = self.model, self.model.data
         if m.kind == "scatter":
             codes = self._colour_codes()
-            return np.unique(d.rows[codes == pick]) if codes is not None else d.rows[:0]
+            return P.unique_rows(d.rows[codes == pick]) if codes is not None else d.rows[:0]
         if m.kind == "pie":
             return P.pie_rows(d, m.table, [pick])
         if getattr(d, "series_of", None) is not None and getattr(d, "group", None) is not None:
@@ -2907,7 +2936,7 @@ class PlotView(QWidget):
         if kind == "points":
             points = a
             rows = d.rows[points]
-            n = len(np.unique(rows))                 # a record may be a point per Y field
+            n = len(P.unique_rows(rows))             # a record may be a point per Y field
             data = m.plot.get("data", {})
             first = int(points[0]) if n else 0
             x_name = getattr(d, "x_name", "") or data.get("x")

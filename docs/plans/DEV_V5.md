@@ -480,6 +480,56 @@ Explorer's Data Plot menu. Choices made while building:
   its settings frozen meanwhile; plot files carry the look and the objects,
   so a plot file is the style to reuse.
 
+## Stability check before the release
+
+Asked for after Round 8: Data Plot must not slow down or break the other
+tools, Attribute Explorer above all. Measured on made-up GeoPackage tables
+with headless QGIS 4.4 and 3.44 in this container.
+
+- **Attribute Explorer's code**: since 1.3 only the Data Plot button
+  changed. Its menu is now filled when it first opens, so the Explorer never
+  loads or waits for Data Plot's modules (if Data Plot cannot load, the menu
+  shows a greyed line and the message log says why).
+- **Attribute Explorer against 1.3** (QGIS 4.4; 3.44 within the same
+  run-to-run variation):
+
+  | | 1,000,000 records: 1.3 | now | 10,000,000 records: 1.3 | now |
+  | --- | --- | --- | --- | --- |
+  | Open, statistics of every column | 7.3 s | 6.7 s | 79 s | 70 s |
+  | Filter (a text field is one of two values) | 0.32 s | 0.34 s | 2.9 s | 2.5 s |
+  | Filter cleared | 2.9 s | 3.1 s | 30.5 s | 30.1 s |
+  | Sort by a number, all records | 0.39 s | 0.37 s | 4.2 s | 4.5 s |
+  | Scroll from top to bottom (40 steps) | 1.17 s | 1.18 s | 1.20 s | 1.21 s |
+
+  The longest pause of QGIS varied as much between runs as between the
+  versions (filter cleared at 1,000,000 records: 53 to 109 ms in three runs
+  of 1.3, 88 to 170 ms in three runs now, with no Explorer code changed in
+  that path); at 10,000,000 records opening paused at most 142 ms on 1.3 and
+  76 ms now.
+- **Reads at the same time** (found by the check): two background reads at
+  once each took about six times as long as alone, as Python's lock passed
+  between them at every feature (two reads of 1,000,000 records: 34 s
+  together, 2.7 s alone). With Data Plot open, an Explorer field
+  calculation of 200,000 values left the Explorer updating for 34.5 s. The
+  reads now take turns in a read lane (`core/read_lane.py`): the Explorer's
+  reads go first; Pivot Table's, Visualize Statistics' and Data Plot's take
+  turns of 0.05 s, so a short read never waits for a long one. Two reads
+  together now take 5.75 s; after the same calculation the Explorer is up to
+  date in 8.7 s with Data Plot open and 8.9 s without (3.44: 8.6 s both;
+  runs vary from 7.3 to 9.1 s here, 1.3 took 7.6 s), the plot in 12.4 s.
+- **Every control used once** (`test_21`): every control of every plot
+  type's settings card and of Edit plot's cards (about 530 and 440) on both
+  versions, catching any error. It found one: a plot drawn with a newer read
+  than the one it was built from (an error on a field just added). A plot
+  now keeps the table it was built from until its next build, and lets it go
+  with its data.
+- **Pauses on 1,000,000 records** (QGIS 4.4): a scatter plot with two Y
+  fields 832 to 22 ms, changing its trend type 746 to 18 ms, showing a
+  selection of 100,000 records 1.63 s to 0.18 s (pause 686 to 20 ms), a box
+  plot 491 to 30 ms. Records are counted once with a mask of the table
+  instead of numpy's unique (0.85 s for two million values), and a box
+  plot's outliers are drawn once per spot.
+
 ## Not in this plan
 
 - Charts on the map (pie or bar symbols per feature).

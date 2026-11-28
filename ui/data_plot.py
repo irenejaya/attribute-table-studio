@@ -2340,6 +2340,7 @@ class DataPlotPanel(QWidget):
         self.plot_id = None
         self.scope = "all"                   # the records of the plot shown
         self.table = None
+        self._data_table = None              # the table the plot shown was built from
         self._table_info = None              # (scope key, fields, classes) of the table
         self.data = None
         self.model = None
@@ -2605,6 +2606,7 @@ class DataPlotPanel(QWidget):
         self.table = None
         self._table_info = None
         self.data = None
+        self._data_table = None
         self._revision = 0
         if layer is not None:
             self._connect_layer()
@@ -2711,6 +2713,7 @@ class DataPlotPanel(QWidget):
         else:
             self._attach(self._new_layer or self._default_layer())
         self.data = None
+        self._data_table = None
         self._update_scope_button()
         self.props.set_plot(copy.deepcopy(plot) if plot else None,
                             self.layer.fields() if self.layer is not None else None)
@@ -3136,8 +3139,8 @@ class DataPlotPanel(QWidget):
         """The records of the plot shown, in Change scope's tooltip (its menu
         ticks them too)."""
         text = SCOPE_LABELS[self.scope]
-        if self.table is not None and self.layer is not None:
-            text += f" ({len(self.table):,})"
+        if self._shown_table is not None and self.layer is not None:
+            text += f" ({len(self._shown_table):,})"
         self.scope_btn.setToolTip("Change scope\nThe plot shows " + text.lower()
                                   + " and follows them as they change; the choice is kept "
                                     "with the plot")
@@ -3343,7 +3346,7 @@ class DataPlotPanel(QWidget):
         self._built_logs = (bool(axes.get("x_log")), bool(axes.get("y_log")))
         if len(table) <= SYNC_LIMIT:
             data = compute(table, plot)
-            self._apply(plot, data, self._selection(plot, data, table, sel_ids))
+            self._apply(plot, data, self._selection(plot, data, table, sel_ids), table)
             return
         self.builder.new_generation()
 
@@ -3360,7 +3363,7 @@ class DataPlotPanel(QWidget):
                     QgsMessageLog.logMessage(f"Data Plot failed:\n{job.error}", LOG_TAG)
                 return
             if table is self.table:
-                self._apply(*job.result)
+                self._apply(*job.result, table)
 
         self.status.set_status("Updating the plot…", "busy")
         self.builder.start("Data Plot: build", work, done, tag="build")
@@ -3375,7 +3378,7 @@ class DataPlotPanel(QWidget):
         t = plot["type"]
         if t in ("scatter", "qq"):
             # a record with several Y fields is several points: count it once
-            rows = np.unique(data.rows) if getattr(data, "series", None) is not None \
+            rows = data.record_rows if getattr(data, "record_rows", None) is not None \
                 else data.rows
             out["count"] = int(mask[rows].sum()) if len(data) else 0
             return out
@@ -3408,7 +3411,8 @@ class DataPlotPanel(QWidget):
             out["per"] = [int(mask[b.rows].sum()) if b.rows is not None else 0
                           for b in data.boxes]
             rows = [b.rows for b in data.boxes if b.rows is not None and len(b.rows)]
-            out["count"] = int(mask[np.unique(np.concatenate(rows))].sum()) if rows else 0
+            out["count"] = int(mask[P.unique_rows(np.concatenate(rows), len(table))].sum()) \
+                if rows else 0
             return out
         per, per_series = P.selected_per_position(data, mask)
         out["per"], out["per_series"] = per, per_series
@@ -3440,8 +3444,18 @@ class DataPlotPanel(QWidget):
                     out["part"] = [P.selected_sums(data, table, mask, f)[0] for f in fields]
         return out
 
-    def _apply(self, plot, data, sel):
+    @property
+    def _shown_table(self):
+        """The table the plot shown was built from: what draws it, its
+        numbers and the records a click picks (a newer read may wait for
+        its build, which is never mixed with an older plot)."""
+        if self.data is not None and self._data_table is not None:
+            return self._data_table
+        return self.table
+
+    def _apply(self, plot, data, sel, table=None):
         self.data = data
+        self._data_table = table if table is not None else self.table
         self._sel = sel
         self.props.set_series(self._colour_names(plot, data))
         self._redraw(plot)
@@ -3479,7 +3493,7 @@ class DataPlotPanel(QWidget):
         m.plot = plot
         m.kind = plot["type"]
         m.data = self.data
-        m.table = self.table
+        m.table = self._shown_table
         gen = plot.get("general", {})
         m.title = gen.get("title") or P.default_title(plot)
         m.description = gen.get("description") or ""
@@ -3507,10 +3521,10 @@ class DataPlotPanel(QWidget):
                              for i, name in enumerate(names)]
                 shapes = fmt.get("shapes", {})
                 m.shapes = [shapes.get(str(name), "circle") for name in names]
-            elif d.get("colour") == "single" or self.table.classes is None:
+            elif d.get("colour") == "single" or self._shown_table.classes is None:
                 m.single = QColor(fmt.get("colour") or self.theme.bar)
             else:
-                m.colours = [QColor(c) for c in self.table.class_colours]
+                m.colours = [QColor(c) for c in self._shown_table.class_colours]
             return m
         data = self.data
         colours = fmt.get("colours", {})
@@ -3688,22 +3702,22 @@ class DataPlotPanel(QWidget):
         """Records the plot shows."""
         t = plot["type"]
         if t == "scatter":
-            return len(np.unique(data.rows)) if data.series is not None else len(data)
+            return len(data.record_rows) if data.record_rows is not None else len(data)
         if t == "pie":
             if data.fields is None:
                 return sum(data.records)
-            return len(P.pie_rows(data, self.table, range(len(data))))
+            return len(P.pie_rows(data, self._shown_table, range(len(data))))
         if t == "histogram":
             return len(data.rows) if data.rows is not None else 0
         if t == "box":
             rows = [b.rows for b in data.boxes if b.rows is not None and len(b.rows)]
-            return len(np.unique(np.concatenate(rows))) if rows else 0
+            return len(P.unique_rows(np.concatenate(rows), len(self._shown_table))) if rows else 0
         if t == "qq":
             return len(data)
         if t == "matrix":
-            any_value = np.zeros(len(self.table), dtype=bool)
+            any_value = np.zeros(len(self._shown_table), dtype=bool)
             for f in data.fields:
-                any_value |= ~np.isnan(self.table.np(f))
+                any_value |= ~np.isnan(self._shown_table.np(f))
             return int(any_value.sum())
         if t in ("heat", "calendar", "clock"):
             return int((data.cell_of >= 0).sum())
@@ -3711,7 +3725,7 @@ class DataPlotPanel(QWidget):
 
     def _summary_rows(self, plot, data, n_sel):
         """The Summary section's rows (as the Pivot Table chart's)."""
-        n = len(self.table) if self.table is not None else 0
+        n = len(self._shown_table) if self._shown_table is not None else 0
         rows = [("Records", F.format_number(n), "Records read: " + SCOPE_LABELS[self.scope])]
         t = plot["type"]
         if t == "pie":
@@ -3869,7 +3883,7 @@ class DataPlotPanel(QWidget):
         if self._editing:                        # frozen: drawn again after Edit plot
             self._stale = True
             return
-        plot, data, table = self.current_plot(), self.data, self.table
+        plot, data, table = self.current_plot(), self.data, self._shown_table
         if plot is None or data is None or table is None or self._closing:
             return
         sel_ids = self._selected_ids()
@@ -3896,9 +3910,9 @@ class DataPlotPanel(QWidget):
     # ====================================================================
 
     def _fids(self, rows):
-        if self.table is None or rows is None:
+        if self._shown_table is None or rows is None:
             return []
-        return [int(v) for v in self.table.np(None)[rows]]
+        return [int(v) for v in self._shown_table.np(None)[rows]]
 
     def _on_rows_picked(self, rows, add):
         fids = self._fids(rows)
@@ -4048,7 +4062,7 @@ class DataPlotPanel(QWidget):
                              per[k] if k < len(per) else 0])
             return header, rows
         if t == "qq":
-            fids = self.table.np(None)[data.rows]
+            fids = self._shown_table.np(None)[data.rows]
             header = ["Feature id", data.x_name, data.y_name, "Selected"]
             rows = [[int(fids[k]), float(data.x[k]), float(data.y[k]),
                      "Yes" if sel is not None and sel[data.rows[k]] else ""]
@@ -4056,8 +4070,8 @@ class DataPlotPanel(QWidget):
             return header, rows
         if t == "scatter" and data.series is not None:
             # several Y fields: a row per record, a column per Y field
-            order = np.unique(data.rows)
-            where = np.full(len(self.table), -1, dtype=np.int64)
+            order = data.record_rows
+            where = np.full(len(self._shown_table), -1, dtype=np.int64)
             where[order] = np.arange(len(order))
             n = len(data.names)
             xs = [None] * len(order)
@@ -4066,8 +4080,8 @@ class DataPlotPanel(QWidget):
                 i = int(where[data.rows[k]])
                 xs[i] = float(data.x[k])
                 ys[i][int(data.series[k])] = float(data.y[k])
-            sizes = self.table.np(d["size"]) if data.size is not None else None
-            fids = self.table.np(None)
+            sizes = self._shown_table.np(d["size"]) if data.size is not None else None
+            fids = self._shown_table.np(None)
             header = ["Feature id", d["x"]] + list(data.names) + \
                 ([d["size"]] if sizes is not None else []) + ["Selected"]
             rows = []
@@ -4086,14 +4100,14 @@ class DataPlotPanel(QWidget):
                             row[i] = value_text(row[i], h)
             return header, rows
         if t == "scatter":
-            fids = self.table.np(None)[data.rows]
+            fids = self._shown_table.np(None)[data.rows]
             header = ["Feature id", d["x"], d["y"]] + ([d["size"]] if data.size is not None
                                                         else [])
             if data.classes is not None:
                 header.append("Legend class")
             header.append("Selected")
             rows = []
-            labels = self.table.class_labels
+            labels = self._shown_table.class_labels
             for k in range(len(data)):
                 row = [int(fids[k]), float(data.x[k]), float(data.y[k])]
                 if data.size is not None:
@@ -4157,3 +4171,4 @@ class DataPlotPanel(QWidget):
         self._disconnect_layer()
         self.table = None
         self.data = None
+        self._data_table = None

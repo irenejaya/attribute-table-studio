@@ -266,6 +266,7 @@ def read(spec, job, wanted, classifier=None):
     record its legend class: attributes ``attrs`` (indexes it reads),
     ``geometry``, ``labels``, ``colours`` and methods ``start(spec)``,
     ``code(feature)`` and ``stop()``."""
+    from .read_lane import reading
     from .scan import stream
 
     table = Table()
@@ -290,17 +291,18 @@ def read(spec, job, wanted, classifier=None):
         classifier.start(spec)
     fids_append = table.fids.append
     try:
-        for feat in stream(spec, job, sorted(attrs), geometry=geometry):
-            fids_append(feat.id())
-            if len(adders) > 2:
-                values = feat.attributes()
-                for idx, add in adders:
-                    add(values[idx])
-            else:
-                for idx, add in adders:
-                    add(feat.attribute(idx))
-            if classes_append is not None:
-                classes_append(classifier.code(feat))
+        with reading(job):                   # one big read at a time (see scan)
+            for feat in stream(spec, job, sorted(attrs), geometry=geometry):
+                fids_append(feat.id())
+                if len(adders) > 2:
+                    values = feat.attributes()
+                    for idx, add in adders:
+                        add(values[idx])
+                else:
+                    for idx, add in adders:
+                        add(feat.attribute(idx))
+                if classes_append is not None:
+                    classes_append(classifier.code(feat))
     finally:
         if classifier is not None:
             classifier.stop()
@@ -804,6 +806,7 @@ class ScatterPlot:
         self.series = None
         self.trends = []
         self.trend_options = []
+        self.record_rows = None      # the records shown, each once (several Y fields)
 
     def __len__(self):
         return 0 if self.x is None else len(self.x)
@@ -818,6 +821,19 @@ class ScatterPlot:
         if self.series is None:
             return self.names[0] if self.names else default
         return self.names[int(self.series[point])]
+
+
+def unique_rows(rows, n=None):
+    """The distinct table rows of *rows*, in order: marked in a mask of the
+    table rather than sorted, so millions take milliseconds (numpy's unique
+    takes most of a second for two million)."""
+    rows = np.asarray(rows, dtype=np.int64)
+    if not len(rows):
+        return rows
+    size = int(rows.max()) + 1 if n is None else max(int(n), int(rows.max()) + 1)
+    mask = np.zeros(size, dtype=bool)
+    mask[rows] = True
+    return np.flatnonzero(mask)
 
 
 TREND_DEFAULTS = {"on": False, "type": "linear", "order": 2, "forward": 0.0,
@@ -884,6 +900,7 @@ def scatter(table, opts, x_log=False, y_log=False):
         parts_y.append(y[rows])
         parts_s.append(np.full(len(rows), k, dtype=np.int16))
     out.missing = int(len(x) - valid.sum())
+    out.record_rows = np.flatnonzero(plotted)   # worked out once, here, not at each redraw
     rows = np.concatenate(parts_rows) if parts_rows else np.zeros(0, dtype=np.int64)
     out.rows = rows
     out.x = x[rows]
@@ -894,7 +911,7 @@ def scatter(table, opts, x_log=False, y_log=False):
     if size_field and table.column(size_field) is not None:
         s = table.np(size_field)[rows]
         good = ~np.isnan(s)
-        out.size_missing = int(len(np.unique(rows[~good]))) if len(names) > 1 else \
+        out.size_missing = int(len(unique_rows(rows[~good], len(x)))) if len(names) > 1 else \
             int(len(s) - good.sum())
         if good.any():
             out.size_range = (float(s[good].min()), float(s[good].max()))

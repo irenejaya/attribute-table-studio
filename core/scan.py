@@ -28,6 +28,7 @@ from qgis.core import (
 from . import compact as CP
 from . import fields as F
 from .compat import NO_GEOMETRY
+from .read_lane import LANE as _LANE, reading
 
 # id sets up to this size are fetched by id; larger ones are matched while
 # scanning the (provider filtered) layer
@@ -59,7 +60,7 @@ class ScanSpec:
 
 
 def scan(spec, job, attr_idxs=(), want_fids=True, sort=None, sort_expr=None,
-         builders=None, raw_order=False):
+         builders=None, raw_order=False, urgent=True):
     """Read the scope.
 
     Returns (fids, columns) where columns[i] holds the raw values of
@@ -74,6 +75,8 @@ def scan(spec, job, attr_idxs=(), want_fids=True, sort=None, sort_expr=None,
     a column costs what its builder keeps (8 bytes a number or date, the
     distinct texts), not a Python object per value.  *raw_order* keeps the
     ids in the order they were read (the builders' order: kept columns).
+    *urgent* reads go first in the read lane (Attribute Explorer's; see
+    :mod:`.read_lane`).
     """
     attr_idxs = list(attr_idxs)
     sort_idx, desc = sort if sort else (None, False)
@@ -119,36 +122,38 @@ def scan(spec, job, attr_idxs=(), want_fids=True, sort=None, sort_expr=None,
     # fast as one call per value); a few of many: one call per value
     whole = len(pairs) > 1 and len(pairs) * 4 >= spec.fields.count()
     n = 0
-    for feat in spec.source.getFeatures(req):
-        n += 1
-        if n % 2000 == 0:
-            job.check()
-            job.report(min(99.0, 100.0 * n / total))
-            if not collect and n % 50000 == 0 and shed(builders):
-                pairs = [(b.add, idx) for b, idx in zip(builders, attr_idxs)
-                         if not b.dropped]
-        fid = feat.id()
-        if restrict is not None and fid not in restrict:
-            continue
-        if ctx is not None:
-            ctx.setFeature(feat)
-        if local_expr is not None:
-            ok = local_expr.evaluate(ctx)
-            if F.is_null(ok) or not ok:
+    with reading(job, urgent):
+        for feat in spec.source.getFeatures(req):
+            n += 1
+            if n % 2000 == 0:
+                job.check()
+                job.report(min(99.0, 100.0 * n / total))
+                _LANE.turn(job)
+                if not collect and n % 50000 == 0 and shed(builders):
+                    pairs = [(b.add, idx) for b, idx in zip(builders, attr_idxs)
+                             if not b.dropped]
+            fid = feat.id()
+            if restrict is not None and fid not in restrict:
                 continue
-        if fids_append is not None:
-            fids_append(fid)
-        if sort_exp is not None:
-            keys.add(sort_exp.evaluate(ctx))
-        elif sort_idx is not None:
-            keys.add(feat.attribute(sort_idx))
-        if whole:
-            attrs = feat.attributes()
-            for add, idx in pairs:
-                add(attrs[idx])
-        else:
-            for add, idx in pairs:
-                add(feat.attribute(idx))
+            if ctx is not None:
+                ctx.setFeature(feat)
+            if local_expr is not None:
+                ok = local_expr.evaluate(ctx)
+                if F.is_null(ok) or not ok:
+                    continue
+            if fids_append is not None:
+                fids_append(fid)
+            if sort_exp is not None:
+                keys.add(sort_exp.evaluate(ctx))
+            elif sort_idx is not None:
+                keys.add(feat.attribute(sort_idx))
+            if whole:
+                attrs = feat.attributes()
+                for add, idx in pairs:
+                    add(attrs[idx])
+            else:
+                for add, idx in pairs:
+                    add(feat.attribute(idx))
     job.check()
 
     order = None
@@ -197,7 +202,7 @@ def stream(spec, job, attr_idxs=(), step=5000, geometry=False):
     """Yield the features of the scope one by one (no geometry unless a map
     extent or *geometry* needs it), reading only *attr_idxs*.  Nothing is
     kept, so it suits millions of records; progress and cancelling go
-    through *job*."""
+    through *job*.  The caller holds :func:`reading` around its loop."""
     req, restrict, local_expr, need = _plan(spec, attr_idxs,
                                             spec.rect is not None or geometry)
     req.setSubsetOfAttributes(sorted(need))
@@ -213,6 +218,7 @@ def stream(spec, job, attr_idxs=(), step=5000, geometry=False):
         if n % step == 0:
             job.check()
             job.report(min(99.0, 100.0 * n / total))
+            _LANE.turn(job)
         if restrict is not None and feat.id() not in restrict:
             continue
         if local_expr is not None:
