@@ -2275,7 +2275,7 @@ def new_plot(ptype, fields, name=None):
         "guides": [],
         "format": {"colours": {}, "grid": True, "axis_lines": True, "colour": None},
         "general": {"title": "", "description": "", "x_title": "", "y_title": "",
-                    "legend": True, "legend_pos": "auto"},
+                    "legend": True, "legend_pos": "auto", "legend_transparency": 0},
     }
 
 

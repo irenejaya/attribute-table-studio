@@ -378,11 +378,11 @@ with the Explorer's filtered records. Data Plot is separate from Visualize Stati
 
   ![Scatter plot with the list hidden](docs/screenshots/dark_plot_scatter.png)
 - **Edit plot** (the group after Plots: Edit plot, Save edits, Undo, Redo,
-  then Add): the look of what is inside the plot and objects on it, with the
+  then Add to plot): the look of what is inside the plot and objects on it, with the
   plot and its settings frozen meanwhile. Click a part (the canvas, the
   horizontal or vertical grid lines, a series, slices, trend, reference,
   mean or median lines, guides) to set its colour, width, dash, transparency,
-  outline, markers or size; **Add** a text box (fill, border, transparency,
+  outline, markers or size; **Add to plot** a text box (fill, border, transparency,
   font), a horizontal or vertical line across the plot, an arrow or a
   picture, then drag it where it goes. Objects stay inside the plot, above
   the data and below the legend. Save edits keeps the changes; leaving with
@@ -397,7 +397,11 @@ with the Explorer's filtered records. Data Plot is separate from Visualize Stati
   last record or a reference time, incomplete intervals trimmed),
   *Statistics on the chart*, *Axes* (bounds, logarithmic axes), *Guides*
   (lines or ranges at a value, with a label), *Summary* and *Appearance*
-  (titles, description, colours, legend).
+  (titles, description, colours, the legend and its box's transparency). The
+  legend goes inside the plot at its top right, top left or bottom right
+  corner, right of, above or under the plot, or is hidden; Automatic puts a
+  legend of colours (bars, slices, series) right of the plot, and one of
+  lines and points inside it, in the top corner that hides the least.
 - **Selection both ways**: click a point, bar, slice, box, bin or cell to
   select its records (Ctrl+click adds; drag for a box or a range); records
   selected on the map or in Attribute Explorer show in the plot in the

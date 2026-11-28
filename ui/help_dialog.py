@@ -565,7 +565,7 @@ and its layer can then be changed under Data.</li>
 <li><b>Export</b>: PNG or SVG image, copy the image, or the plotted values
 as CSV.</li>
 <li>The top row: <b>Plots</b>, then the <b>Edit plot</b> group (Edit plot,
-Save edits, Undo, Redo), then <b>Add</b>; at the right <b>Change scope</b>
+Save edits, Undo, Redo), then <b>Add to plot</b>; at the right <b>Change scope</b>
 (its tooltip and its menu show the records of the plot shown), Clear
 selection, Export, Help and Dock.</li>
 </ul>
@@ -583,7 +583,7 @@ and width; points' size, transparency and outline), pie slices, trend,
 reference, mean, median, standard deviation and normal lines, guides.
 Titles, axes, the legend, colours and point shapes are set outside Edit
 plot.</li>
-<li><b>Add</b>: a <b>Text box</b> (click where it goes; its text, font,
+<li><b>Add to plot</b>: a <b>Text box</b> (click where it goes; its text, font,
 size, colour, bold, italic, underline and alignment, its fill and
 transparency, border, dash, rounded corners and padding), a
 <b>Horizontal line</b> or <b>Vertical line</b> across the whole plot (click
@@ -623,7 +623,13 @@ cannot be shown on a log axis); <b>Guides</b> horizontal or vertical lines
 at a value, or ranges with a second value, with an optional label;
 <b>Summary</b> the numbers of the plot (records, left out, R² and so on);
 <b>Appearance</b> the title, axis titles, a description under the plot, the
-series colours, the legend, grid and axis lines. Labels are kept short so
+series colours, the legend, grid and axis lines. The <b>Legend</b> goes
+inside the plot at its top right, top left or bottom right corner, right of,
+above or under the plot, or is hidden; <b>Automatic</b> puts a legend of
+colours (bars, slices, series) right of the plot, and one of lines and
+points inside it, in the top corner that hides the least of them.
+<b>Transparency</b> lets the plot show through the legend's box (a legend
+above or under the plot has no box). Labels are kept short so
 the boxes line up (<b>Aggregate</b> for Aggregation, <b>Transform</b> for
 Transformation); hover a label for its full name.</p>
 <h4>Scatter Plot</h4>

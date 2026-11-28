@@ -659,7 +659,7 @@ PLOT = [
             I("edit_btn+redo_btn", "Edit plot",
               "Edit plot, Save edits, Undo and Redo: change the look of what is inside the "
               "plot (see the Edit plot tab).", icons.TOGGLE_EDIT),
-            I("add_btn", "Add",
+            I("add_btn", "Add to plot",
               "While editing: a text box, a horizontal or vertical line, an arrow or a "
               "picture on the plot.", icons.ADD),
             I("scope_btn", "Change scope",
@@ -718,7 +718,7 @@ PLOT = [
               icons.SAVE_EDITS),
             I("undo_btn+redo_btn", "Undo, Redo",
               "Step back and forth through the changes (Ctrl+Z and Ctrl+Y in the plot)."),
-            I("add_btn", "Add",
+            I("add_btn", "Add to plot",
               "Text box, Horizontal line, Vertical line, Arrow or Picture: click in the plot "
               "to place it (drag for an arrow).", icons.ADD),
             I("@object:text", "Text box",

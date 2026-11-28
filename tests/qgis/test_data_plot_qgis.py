@@ -1358,5 +1358,151 @@ class DataPlotTests(unittest.TestCase):
             sys.excepthook = old_hook
         self.assertEqual(errors, [], "\n".join(errors[:3]))
 
+    def test_22_legend_places_and_box_transparency(self):
+        """The legend goes where Appearance says (inside a top or the bottom
+        right corner, right of, above or under the plot); its box can be
+        see-through; Add to plot names the edit group's Add button."""
+        from qgis.PyQt.QtCore import QRectF
+        from qgis.PyQt.QtGui import QFontMetrics, QImage, QPainter
+        from qgis.PyQt.QtWidgets import QComboBox, QSpinBox
+        panel = self.panel()
+        self.assertEqual(panel.add_btn.text().strip(), "Add to plot")
+        self.make(panel, "scatter", x="SCORE_MAX", y="SCORE_MIN",
+                  fields=["SCORE_MIN", "SCORE_2Y"])
+
+        def card_widget(kind, label):
+            for w in panel.props.findChildren(kind):
+                if w.isVisibleTo(panel.props) and label(w):
+                    return w
+            return None
+
+        legend = card_widget(QComboBox, lambda w: any(
+            w.itemData(i) == "top_right" for i in range(w.count())))
+        self.assertIsNotNone(legend)
+        self.assertEqual([legend.itemData(i) for i in range(legend.count())],
+                         ["auto", "top_right", "top_left", "bottom_right", "right", "top",
+                          "bottom", "off"])
+        see = card_widget(QSpinBox, lambda w: w.suffix() == " %"
+                          and w.parentWidget().toolTip().startswith("The legend box"))
+        self.assertIsNotNone(see)
+
+        def place(key):
+            legend = card_widget(QComboBox, lambda w: any(
+                w.itemData(i) == "top_right" for i in range(w.count())))
+            legend.setCurrentIndex(legend.findData(key))
+            H.settle(0.3)
+            panel.view.repaint()
+            if panel.view._legend_job is None:
+                return None
+            box, _entries, flow = panel.view._legend_job
+            return box, flow, panel.view._geo["plot"]
+
+        box, flow, plot = place("top_right")
+        self.assertFalse(flow)
+        self.assertAlmostEqual(box.right(), plot.right() - 8, delta=1)
+        self.assertAlmostEqual(box.top(), plot.top() + 6, delta=1)
+        box, _f, plot = place("top_left")
+        self.assertAlmostEqual(box.left(), plot.left() + 8, delta=1)
+        self.assertAlmostEqual(box.top(), plot.top() + 6, delta=1)
+        box, _f, plot = place("bottom_right")
+        self.assertAlmostEqual(box.right(), plot.right() - 8, delta=1)
+        self.assertAlmostEqual(box.bottom(), plot.bottom() - 6, delta=1)
+        box, _f, plot = place("right")
+        self.assertGreater(box.left(), plot.right())
+        box, flow, plot = place("top")
+        self.assertTrue(flow)
+        self.assertLess(box.bottom(), plot.top())
+        box, flow, plot = place("bottom")
+        self.assertTrue(flow)
+        self.assertGreater(box.top(), plot.bottom())
+        self.assertEqual(panel.current_plot()["general"]["legend_pos"], "bottom")
+        # no box above or under the plot, nor hidden: nothing to see through
+        see = card_widget(QSpinBox, lambda w: w.parentWidget().toolTip().startswith(
+            "The legend box"))
+        self.assertFalse(see.isEnabled())
+        self.assertIsNone(place("off"))
+        see = card_widget(QSpinBox, lambda w: w.parentWidget().toolTip().startswith(
+            "The legend box"))
+        self.assertFalse(see.isEnabled())
+        self.assertFalse(panel.current_plot()["general"]["legend"])
+        place("top_left")
+        see = card_widget(QSpinBox, lambda w: w.parentWidget().toolTip().startswith(
+            "The legend box"))
+        self.assertTrue(see.isEnabled())
+        see.setValue(60)
+        H.settle(0.3)
+        self.assertEqual(panel.current_plot()["general"]["legend_transparency"], 60)
+        self.assertEqual(panel.store.get(panel.plot_id)["general"]["legend_transparency"], 60)
+
+        # the box lets what is under it show through; its entries stay solid
+        view = panel.view
+        entries = view._legend_entries()
+        fm = QFontMetrics(view.font())
+        base = QColor(view.theme.base)
+
+        def box_pixel(transparency):
+            view.model.plot["general"]["legend_transparency"] = transparency
+            img = QImage(400, 300, QImage.Format.Format_ARGB32)
+            img.fill(QColor(255, 0, 0))
+            p = QPainter(img)
+            box = QRectF(10.5, 10.5, 200, 0)
+            view._paint_legend(p, box, entries, fm, False)
+            p.end()
+            return img.pixelColor(int(box.center().x()), int(box.top() + 2))
+
+        solid = box_pixel(0)
+        self.assertEqual((solid.red(), solid.green(), solid.blue()),
+                         (base.red(), base.green(), base.blue()))
+        half = box_pixel(60)
+        self.assertAlmostEqual(half.green(), round(base.green() * 0.4), delta=3)
+        self.assertAlmostEqual(half.red(), round(base.red() * 0.4 + 255 * 0.6), delta=3)
+        clear = box_pixel(100)
+        self.assertEqual((clear.red(), clear.green(), clear.blue()), (255, 0, 0))
+        view.model.plot["general"]["legend_transparency"] = 60
+        # plot files keep it
+        from qgis.PyQt.QtWidgets import QFileDialog
+        path = os.path.join(tempfile.mkdtemp(), "legend.json")
+        orig = QFileDialog.getSaveFileName
+        QFileDialog.getSaveFileName = staticmethod(lambda *a, **k: (path, ""))
+        try:
+            panel.save_to_file()
+        finally:
+            QFileDialog.getSaveFileName = orig
+        with open(path, encoding="utf-8") as fh:
+            saved = json.load(fh)
+        self.assertEqual(saved["plot"]["general"]["legend_transparency"], 60)
+        # an older plot without the setting draws a solid box
+        self.assertEqual(DP.legend_transparency({}), 0)
+        self.assertEqual(DP.legend_transparency({"legend_transparency": "x"}), 0)
+        self.assertEqual(DP.legend_transparency({"legend_transparency": 250}), 100)
+
+    def test_23_project_closed_without_saving(self):
+        """A plot is kept in the project: making one marks the project as
+        changed (QGIS asks to save it), and closing the project without
+        saving takes its plots away, without an error even though the
+        layer last made active is gone."""
+        import traceback
+        errors = []
+        old_hook = sys.excepthook
+        sys.excepthook = lambda t, v, tb: errors.append(
+            "".join(traceback.format_exception(t, v, tb)))
+        try:
+            panel = self.panel()
+            project = QgsProject.instance()
+            project.setDirty(False)
+            panel.new_plot("histogram")
+            H.settle(0.2)
+            self.assertTrue(project.isDirty())
+            self.assertGreater(len(panel.store.plots()), 0)
+            project.clear()                      # closed without saving
+            H.settle(0.5)
+            self.assertEqual(panel.store.plots(), [])
+            self.assertEqual(panel.plot_list.count(), 0)
+            self.assertIsNone(panel.layer)
+        finally:
+            sys.excepthook = old_hook
+        self.assertEqual(errors, [], "\n".join(errors[:3]))
+
+
 if __name__ == "__main__":
     H.run_tests(APP)

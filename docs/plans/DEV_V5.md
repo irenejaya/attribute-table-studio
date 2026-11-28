@@ -530,6 +530,28 @@ with headless QGIS 4.4 and 3.44 in this container.
   instead of numpy's unique (0.85 s for two million values), and a box
   plot's outliers are drawn once per spot.
 
+## Additions after the stability check
+
+- **Add to plot**: the edit group's Add button is named Add to plot.
+- **Legend places**: besides Automatic, Right of the plot, Under the plot
+  and Hidden, the legend can go inside the plot at its top right, top left
+  or bottom right corner, or above the plot (in rows, as under it).
+  Automatic stays as in Visualize Statistics: a legend of colours (bars,
+  slices, series) right of the plot, one of lines and points inside it, in
+  the top corner (right or left) that hides fewer points or bars; it never
+  takes a bottom corner.
+- **Legend box transparency** (Appearance, under Legend, 0 to 100 %): the
+  plot shows through the box, the entries stay solid; greyed for a legend
+  above or under the plot (no box) or hidden. Plot files keep it; plots
+  saved before draw a solid box.
+- **Closing the project without saving**: the plots go with it (they are
+  kept in the project, and a new plot marks the project as changed, so QGIS
+  asks to save it). Closing it no longer raised an error when the layer made
+  active last was already gone.
+- Help pictures made again: Data Plot's for the new row, and Visualize
+  Statistics', the Pivot Table chart's and Quick update's, which still
+  showed the cards from before their labels were lined up in this version.
+
 ## Not in this plan
 
 - Charts on the map (pie or bar symbols per feature).

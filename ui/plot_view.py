@@ -67,6 +67,22 @@ POINT_SHAPES = (("circle", "Circle"), ("square", "Square"), ("triangle", "Triang
                 ("cross", "Cross"), ("x", "X"))
 SHAPE_LABELS = dict(POINT_SHAPES)
 
+# where the legend goes besides Automatic (any other value) and Hidden
+# ("legend" False in the plot's general settings)
+LEGEND_PLACES = (("top_right", "Inside, top right"), ("top_left", "Inside, top left"),
+                 ("bottom_right", "Inside, bottom right"), ("right", "Right of the plot"),
+                 ("top", "Above the plot"), ("bottom", "Under the plot"))
+LEGEND_LABELS = dict(LEGEND_PLACES)
+
+
+def legend_transparency(gen):
+    """The legend box's transparency, 0 to 100 %, from a plot's general
+    settings."""
+    try:
+        return max(0, min(100, int(gen.get("legend_transparency", 0) or 0)))
+    except (TypeError, ValueError):
+        return 0
+
 
 def draw_marker(p, shape, c, dia, colour, outline=None):
     """A scatter point of *shape* centred on *c*, *dia* wide: filled shapes
@@ -559,24 +575,29 @@ class PlotView(QWidget):
         gen = m.plot.get("general", {})
         show_legend = bool(legend) and gen.get("legend", True)
         place = gen.get("legend_pos", "auto")
-        if place not in ("right", "bottom"):
-            # as Visualize Statistics: inside the plot, beside it for series
+        if place not in LEGEND_LABELS:
+            # Automatic, as Visualize Statistics: beside the plot for colours,
+            # inside it (the top corner hiding the least) for lines and points
             place = "right" if any(e[0] == "box" for e in legend) else "inside"
+        flow = place in ("bottom", "top")            # entries in rows, no box
         lw = 0
         lh = 0
         inside_w = 0
+        legend_top = top
         if show_legend:
             texts = [e[2] for e in legend]
             widest = int(min(max(fm.horizontalAdvance(s) for s in texts) + 44,
                              max(240, r.width() * 0.3)))
-            if place == "bottom":
+            if flow:
                 lh = self._legend_height_bottom(fm, texts, r.width() - 40)
+                if place == "top":
+                    top += lh + 8
             elif place == "right":
                 lw = widest
             else:
                 inside_w = widest
         area = QRectF(r.left() + 10, top, r.width() - 20 - (lw + 12 if lw else 0),
-                      bottom - top - (lh + 8 if lh else 0))
+                      bottom - top - (lh + 8 if place == "bottom" and lh else 0))
         if m.kind in ("pie", "calendar", "clock", "matrix"):      # no axes: the area
             self._paint_background(p, area)
         if m.kind == "scatter":
@@ -613,14 +634,23 @@ class PlotView(QWidget):
             plot = self._geo["plot"] or area
             if place == "bottom":
                 box = QRectF(r.left() + 20, bottom - lh, r.width() - 40, lh)
+            elif place == "top":
+                box = QRectF(r.left() + 20, legend_top, r.width() - 40, lh)
             elif place == "right":
                 box = QRectF(area.right() + 12, plot.top(), lw, 0)
             else:
-                box = self._inside_box(plot, min(inside_w, plot.width() * 0.6),
-                                       10 + 20 * len(legend))
-            self._legend_job = (box, legend, place == "bottom")
+                w, h = min(inside_w, plot.width() * 0.6), 10 + 20 * len(legend)
+                if place == "top_right":
+                    box = QRectF(plot.right() - w - 8, plot.top() + 6, w, h)
+                elif place == "top_left":
+                    box = QRectF(plot.left() + 8, plot.top() + 6, w, h)
+                elif place == "bottom_right":
+                    box = QRectF(plot.right() - w - 8, plot.bottom() - h - 6, w, h)
+                else:
+                    box = self._inside_box(plot, w, h)
+            self._legend_job = (box, legend, flow)
             if overlays:
-                self._paint_legend(p, box, legend, fm, place == "bottom")
+                self._paint_legend(p, box, legend, fm, flow)
 
     # ---- frame: axes, grid, guides --------------------------------------
     def _frame(self, p, area, fm, xa, ya, x_title, y_title, rotate_x=False, ya2=None,
@@ -2243,8 +2273,13 @@ class PlotView(QWidget):
                 x += w
         else:
             box.setHeight(10 + 20 * len(legend))
-            p.setPen(QPen(QColor(t.border_soft), 1))
-            p.setBrush(QColor(t.base))
+            gen = self.model.plot.get("general", {}) if self.model.plot else {}
+            solid = 1.0 - legend_transparency(gen) / 100.0
+            line, fill = QColor(t.border_soft), QColor(t.base)
+            line.setAlphaF(line.alphaF() * solid)
+            fill.setAlphaF(fill.alphaF() * solid)
+            p.setPen(QPen(line, 1) if solid > 0 else Qt.PenStyle.NoPen)
+            p.setBrush(fill)
             p.drawRoundedRect(box, 3, 3)
             for k, (kind, colour, text, pick) in enumerate(legend):
                 rows.append((QRectF(box.left() + 2, box.top() + 5 + 20 * k, box.width() - 4, 18),

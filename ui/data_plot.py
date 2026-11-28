@@ -53,8 +53,8 @@ from . import icons
 from . import plot_edit as PE
 from . import widgets as W
 from .plot_view import (
-    POINT_SHAPES, SHAPE_LABELS, PlotModel, PlotView, fill_type_menu, marker_icon, series_colour,
-    value_text,
+    LEGEND_PLACES, POINT_SHAPES, SHAPE_LABELS, PlotModel, PlotView, fill_type_menu,
+    legend_transparency, marker_icon, series_colour, value_text,
 )
 from .theme import Metrics, Theme, stylesheet
 
@@ -94,7 +94,7 @@ def self_type(plot):
 
 
 EDITING_HINT = ("Editing the look of the plot: the plot and its settings are frozen. "
-                "Click a part of the plot, or Add an object.")
+                "Click a part of the plot, or Add to plot for an object.")
 LAYER_ROLE = Qt.ItemDataRole.UserRole + 1        # the plot's layer, shown after its name
 
 
@@ -1839,12 +1839,26 @@ class PlotProperties(QScrollArea):
         self.colour_lay.setSpacing(6)
         self.lay.addWidget(colours)
         self._fill_colours()
-        legend = self._combo((("auto", "Automatic"), ("right", "Right of the plot"),
-                              ("bottom", "Under the plot"), ("off", "Hidden")),
+        legend = self._combo((("auto", "Automatic"),) + LEGEND_PLACES + (("off", "Hidden"),),
                              "off" if not gen.get("legend", True)
                              else gen.get("legend_pos", "auto"))
-        self._row("Legend", legend, "Automatic: inside the plot, or beside it when it "
-                  "lists series (as in Visualize Statistics)")
+        self._row("Legend", legend, "Where the legend goes. Automatic: beside the plot when "
+                  "it lists colours (bars, slices, series), inside it for lines and points, "
+                  "in the top corner that hides the least of them (as in Visualize Statistics)")
+        see_through = QSpinBox()
+        see_through.setRange(0, 100)
+        see_through.setSingleStep(10)
+        see_through.setSuffix(" %")
+        see_through.setValue(legend_transparency(gen))
+        see_through.setFixedHeight(self.metrics.control_h)
+        self._row("Transparency", see_through, "The legend box's transparency: the plot "
+                  "shows through it, its entries stay solid (a legend above or under the "
+                  "plot has no box)")
+
+        def box_shown():
+            see_through.setEnabled(legend.currentData() not in ("off", "top", "bottom"))
+
+        box_shown()
         grid = self._tick("Grid lines", fmt.get("grid", True))
         axis = self._tick("Axis lines", fmt.get("axis_lines", True))
         grid.setVisible(axes and self.plot["type"] != "heat")
@@ -1859,6 +1873,8 @@ class PlotProperties(QScrollArea):
             gen["legend"] = legend.currentData() != "off"
             if legend.currentData() != "off":
                 gen["legend_pos"] = legend.currentData()
+            gen["legend_transparency"] = see_through.value()
+            box_shown()
             fmt["grid"] = grid.isChecked()
             fmt["axis_lines"] = axis.isChecked()
             self._changed(False)
@@ -1866,6 +1882,7 @@ class PlotProperties(QScrollArea):
         for e in (title, x_title, y_title, desc):
             e.editingFinished.connect(changed)
         legend.currentIndexChanged.connect(changed)
+        see_through.valueChanged.connect(changed)
         grid.toggled.connect(changed)
         axis.toggled.connect(changed)
 
@@ -2406,7 +2423,7 @@ class DataPlotPanel(QWidget):
         for kind, text in PE.ADD_KINDS:
             self.add_menu.addAction(PE.kind_icon(kind, self.theme.text), text).triggered.connect(
                 lambda _c=False, k=kind: self.add_object(k))
-        self.add_btn = W.button(m, "Add", icons.native(icons.ADD),
+        self.add_btn = W.button(m, "Add to plot", icons.native(icons.ADD),
                                 "Add a text box, a horizontal or vertical line, an arrow "
                                 "or a picture to the plot", menu=self.add_menu)
         top.addWidget(self.add_btn)
@@ -2562,11 +2579,24 @@ class DataPlotPanel(QWidget):
         layer = QgsProject.instance().mapLayer(plot.get("layer") or "") if plot else None
         return layer if isinstance(layer, QgsVectorLayer) else None
 
+    @staticmethod
+    def _in_project(layer):
+        """*layer* is a valid vector layer of the project (not one removed,
+        or deleted while the project closes)."""
+        try:
+            return (isinstance(layer, QgsVectorLayer) and layer.isValid()
+                    and QgsProject.instance().mapLayer(layer.id()) is layer)
+        except RuntimeError:                     # deleted under us
+            return False
+
     def _default_layer(self):
-        """The layer a new plot starts on when no plot is shown: the active
-        layer, else the project's first vector layer."""
+        """The layer a new plot starts on when no plot is shown: the layer
+        last chosen for it, the active layer, else the project's first
+        vector layer."""
+        if self._in_project(self._new_layer):
+            return self._new_layer
         active = self.iface.activeLayer() if self.iface is not None else None
-        if isinstance(active, QgsVectorLayer) and active.isValid():
+        if self._in_project(active):
             return active
         for layer in QgsProject.instance().mapLayers().values():
             if isinstance(layer, QgsVectorLayer) and layer.isValid():
@@ -2619,7 +2649,8 @@ class DataPlotPanel(QWidget):
             self.stop_editing(ask=False)
         if shown:
             self._attach(None)
-        if self._new_layer is not None and self._new_layer.id() in layer_ids:
+        if self._new_layer is not None and not (self._in_project(self._new_layer)
+                                                and self._new_layer.id() not in layer_ids):
             self._new_layer = None
         # the project still holds them while they are being removed; the plot
         # shown is shown again (its layer marked) when it was on one of them
@@ -2711,7 +2742,7 @@ class DataPlotPanel(QWidget):
                 self.scope = scope
                 self._watch_explorer()
         else:
-            self._attach(self._new_layer or self._default_layer())
+            self._attach(self._default_layer())
         self.data = None
         self._data_table = None
         self._update_scope_button()
@@ -2779,7 +2810,7 @@ class DataPlotPanel(QWidget):
     def new_plot(self, ptype, scope=None, layer=None):
         """A new plot of type *ptype* on *layer* (by default the layer of
         the plot shown), with the records *scope*."""
-        layer = layer or self.layer or self._new_layer or self._default_layer()
+        layer = layer or self.layer or self._default_layer()
         if layer is None:
             return
         fields = layer.fields()
@@ -2887,7 +2918,7 @@ class DataPlotPanel(QWidget):
     def load_from_file(self, path=None):
         """A plot file made again on the layer of the plot shown (the layer
         can then be changed in Data)."""
-        layer = self.layer or self._new_layer or self._default_layer()
+        layer = self.layer or self._default_layer()
         if layer is None:
             return
         if not path:
