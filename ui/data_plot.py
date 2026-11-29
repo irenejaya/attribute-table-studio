@@ -23,18 +23,21 @@ plot in the project's selection colour.
 
 import copy
 import json
+import time
 import uuid
 
-from qgis.PyQt.QtCore import QObject, QSize, Qt, QTimer, pyqtSignal
-from qgis.PyQt.QtGui import QColor, QGuiApplication, QIcon
+from qgis.PyQt.QtCore import QObject, QRect, QSize, Qt, QTimer, pyqtSignal
+from qgis.PyQt.QtGui import QColor, QFont, QGuiApplication, QIcon
 from qgis.PyQt.QtWidgets import (
-    QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
-    QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox,
-    QPushButton, QScrollArea, QSizePolicy, QSpinBox, QSplitter, QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFontComboBox, QFrame,
+    QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+    QMenu, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QSpinBox,
+    QSplitter, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QToolButton, QVBoxLayout,
+    QWidget,
 )
 from qgis.core import (
     QgsCoordinateTransform, QgsExpressionContext, QgsMessageLog, QgsProject,
-    QgsRenderContext,
+    QgsRenderContext, QgsVectorLayer,
 )
 from qgis.gui import QgsColorButton
 
@@ -47,10 +50,11 @@ from ..core.compat import SELECT_ADD, SELECT_SET, VECTOR_LAYER_FILTER
 from ..core.jobs import JobRunner
 from ..core.scan import ScanSpec
 from . import icons
+from . import plot_edit as PE
 from . import widgets as W
 from .plot_view import (
-    POINT_SHAPES, SHAPE_LABELS, PlotModel, PlotView, fill_type_menu, marker_icon, series_colour,
-    value_text,
+    LEGEND_PLACES, POINT_SHAPES, SHAPE_LABELS, PlotModel, PlotView, fill_type_menu,
+    legend_transparency, marker_icon, series_colour, value_text,
 )
 from .theme import Metrics, Theme, stylesheet
 
@@ -83,6 +87,46 @@ def _is_category(kind):
 
 def _is_split(kind):
     return kind in (F.TEXT, F.BOOL, F.INTEGER, F.OTHER)
+
+
+def self_type(plot):
+    return plot.get("type") if plot else None
+
+
+EDITING_HINT = ("Editing the look of the plot: the plot and its settings are frozen. "
+                "Click a part of the plot, or Add to plot for an object.")
+LAYER_ROLE = Qt.ItemDataRole.UserRole + 1        # the plot's layer, shown after its name
+
+
+class _PlotItemDelegate(QStyledItemDelegate):
+    """A row of the plot list: the type icon, the plot's name, then its
+    layer, dimmed."""
+
+    def __init__(self, theme, parent=None):
+        super().__init__(parent)
+        self.theme = theme
+
+    def paint(self, painter, option, index):
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        widget = opt.widget
+        style = widget.style() if widget is not None else QApplication.style()
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, widget)
+        where = index.data(LAYER_ROLE)
+        if not where:
+            return
+        rect = style.subElementRect(QStyle.SubElement.SE_ItemViewItemText, opt, widget)
+        fm = opt.fontMetrics
+        x = rect.left() + fm.horizontalAdvance(opt.text) + 8
+        room = rect.right() - x - 2
+        if room < 24:
+            return
+        painter.save()
+        painter.setPen(QColor(self.theme.text_dim))
+        painter.drawText(QRect(int(x), rect.top(), int(room), rect.height()),
+                         int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft),
+                         fm.elidedText(f"· {where}", Qt.TextElideMode.ElideRight, int(room)))
+        painter.restore()
 
 
 class _SectionHeader(QPushButton):
@@ -123,9 +167,12 @@ class _SectionHeader(QPushButton):
 # ============================================================================
 
 class PlotStore(QObject):
-    """The plots of every layer, kept in the QGIS project as JSON (layer id
-    -> list of plots).  One store is shared by all Data Plot windows;
-    *changed* tells them a layer's list changed ("" for every layer)."""
+    """Every plot of the project, in one list kept in the QGIS project as
+    JSON; each plot names its own layer ("layer": the layer's id, and
+    "layer_name" to show while the layer is not in the project).  One store
+    is shared by all Data Plot windows; *changed* tells them the list or a
+    plot changed (layer id and plot id; "" for the whole list).  Projects
+    saved before kept a list per layer: it is read into the one list."""
 
     changed = pyqtSignal(str, str)           # layer id, plot id ("" for the list)
     _instance = None
@@ -154,48 +201,65 @@ class PlotStore(QObject):
                 data = json.loads(text) if text else {}
             except ValueError:
                 data = {}
-            self._data = data if isinstance(data, dict) else {}
+            plots = []
+            if isinstance(data, dict) and isinstance(data.get("plots"), list):
+                plots = [p for p in data["plots"] if isinstance(p, dict)]
+            elif isinstance(data, dict):             # before: a list per layer
+                for layer_id, items in data.items():
+                    for plot in items if isinstance(items, list) else []:
+                        if isinstance(plot, dict):
+                            plot.setdefault("layer", layer_id)
+                            plots.append(plot)
+            for plot in plots:                       # what earlier versions lacked
+                P.complete_plot(plot)
+            self._data = [p for p in plots if p.get("type") in P.TYPE_LABELS]
         return self._data
 
-    def _save(self, layer_id, plot_id=""):
+    def _save(self, layer_id="", plot_id=""):
         QgsProject.instance().writeEntry(PROJECT_SCOPE, PROJECT_PLOTS,
-                                         json.dumps(self._load()))
+                                         json.dumps({"version": 2, "plots": self._load()}))
         self.changed.emit(layer_id, plot_id)
 
-    def plots(self, layer_id):
-        return self._load().get(layer_id, [])
+    def plots(self, layer_id=None):
+        """Every plot, or the plots of one layer."""
+        plots = self._load()
+        if layer_id is None:
+            return plots
+        return [p for p in plots if p.get("layer") == layer_id]
 
-    def get(self, layer_id, plot_id):
-        for plot in self.plots(layer_id):
+    def get(self, plot_id):
+        for plot in self._load():
             if plot.get("id") == plot_id:
                 return plot
         return None
 
-    def add(self, layer_id, plot, after=None):
+    def add(self, plot, after=None):
+        """Add *plot* (its "layer" set) after the plot *after*; its id."""
         plot = copy.deepcopy(plot)
         plot["id"] = uuid.uuid4().hex[:12]
-        plots = self._load().setdefault(layer_id, [])
+        plots = self._load()
         ids = [p.get("id") for p in plots]
         pos = ids.index(after) + 1 if after in ids else len(plots)
         plots.insert(pos, plot)
-        self._save(layer_id)
+        self._save(plot.get("layer", ""))
         return plot["id"]
 
-    def update(self, layer_id, plot):
-        plots = self._load().setdefault(layer_id, [])
+    def update(self, plot):
+        plots = self._load()
         for i, p in enumerate(plots):
             if p.get("id") == plot.get("id"):
                 plots[i] = copy.deepcopy(plot)
-                self._save(layer_id, plot["id"])
+                self._save(plot.get("layer", ""), plot["id"])
                 return
 
-    def remove(self, layer_id, plot_id):
-        plots = self._load().get(layer_id, [])
-        self._load()[layer_id] = [p for p in plots if p.get("id") != plot_id]
-        self._save(layer_id)
+    def remove(self, plot_id):
+        plots = self._load()
+        gone = self.get(plot_id)
+        plots[:] = [p for p in plots if p.get("id") != plot_id]
+        self._save(gone.get("layer", "") if gone else "")
 
-    def move(self, layer_id, plot_id, delta):
-        plots = self._load().get(layer_id, [])
+    def move(self, plot_id, delta):
+        plots = self._load()
         ids = [p.get("id") for p in plots]
         if plot_id not in ids:
             return
@@ -203,7 +267,7 @@ class PlotStore(QObject):
         j = max(0, min(len(plots) - 1, i + delta))
         if i != j:
             plots.insert(j, plots.pop(i))
-            self._save(layer_id)
+            self._save()
 
 
 # ============================================================================
@@ -282,6 +346,7 @@ class PlotProperties(QScrollArea):
     (True when the plot needs other records or fields read)."""
 
     edited = pyqtSignal(bool)
+    layerChosen = pyqtSignal(object)        # another layer for the plot (Layer in Data)
     WIDTH = 312                              # as the Visualize Statistics card
 
     def __init__(self, theme, metrics, parent=None):
@@ -292,6 +357,9 @@ class PlotProperties(QScrollArea):
         self.series = []                     # series of the last build (colours)
         self.summary_rows = []
         self._trend_open = {}                # (plot id, Y field): its trend section open
+        self._layer_pending = False          # the Layer row is still to come (under Data)
+        self._rebuild_pending = False        # a rebuild waits for the event loop
+        self.layer_combo = None
         self._quiet = False
         self.title_edit = None
         self.colour_lay = None
@@ -384,7 +452,33 @@ class PlotProperties(QScrollArea):
     def _header(self, text):
         header = W.section_header(text)
         self.lay.addWidget(header)
+        if text == "Data" and self._layer_pending:   # the plot's layer heads Data
+            self._layer_pending = False
+            self._layer_row()
         return header
+
+    def _layer_row(self):
+        """Layer: the layer this plot is made from; choosing another moves
+        the plot to it (layerChosen), keeping the fields of the same names."""
+        layer = QgsProject.instance().mapLayer(self.plot.get("layer") or "")
+        layer = layer if isinstance(layer, QgsVectorLayer) else None
+        combo = W.LayerCombo(self.metrics)
+        combo.setFilters(VECTOR_LAYER_FILTER)
+        combo.setAllowEmptyLayer(layer is None)       # its layer left the project
+        combo.setLayer(layer)
+        combo.setMinimumWidth(80)
+        self._row("Layer", combo, "The layer this plot is made from; choosing another "
+                  "keeps the fields that have the same names there")
+
+        def chosen(_index):
+            new = combo.currentLayer()
+            if new is not None and (layer is None or new.id() != layer.id()):
+                self.layerChosen.emit(new)
+
+        # only a layer you pick: the box also moves by itself when a layer
+        # leaves the project, and the plot must not follow it then
+        combo.activated.connect(chosen)
+        self.layer_combo = combo
 
     def _changed(self, read=False):
         if not self._quiet:
@@ -392,7 +486,17 @@ class PlotProperties(QScrollArea):
 
     def _rebuild(self):
         """Lay the card out again (a Y field added or removed), keeping
-        the scroll position."""
+        the scroll position.  It waits for the event loop: the box or button
+        that asked for it is deleted with the card, and deleting it while
+        its own signal still runs freezes or crashes QGIS 3 (Qt 5)."""
+        if not self._rebuild_pending:
+            self._rebuild_pending = True
+            QTimer.singleShot(0, self._rebuild_now)
+
+    def _rebuild_now(self):
+        self._rebuild_pending = False
+        if self.plot is None:                    # Edit plot shows its own card
+            return
         pos = self.verticalScrollBar().value()
         self.set_plot(self.plot, self.fields)
         self.verticalScrollBar().setValue(pos)
@@ -404,8 +508,13 @@ class PlotProperties(QScrollArea):
         self._quiet = True
         self._card()                         # setWidget deletes the previous card
         self._labels = []
-        self.title_edit = self.colour_lay = self.summary_grid = None
-        if plot is not None:
+        self.title_edit = self.colour_lay = self.summary_grid = self.layer_combo = None
+        self._layer_pending = plot is not None
+        if plot is not None and fields is None:  # its layer is not in the project
+            self._header("Data")
+            self._note("This plot's layer is not in the project. Choose a layer: the "
+                       "plot keeps the fields that have the same names there.")
+        elif plot is not None:
             t = plot["type"]
             if t == "scatter":
                 self._scatter_data()
@@ -1730,12 +1839,26 @@ class PlotProperties(QScrollArea):
         self.colour_lay.setSpacing(6)
         self.lay.addWidget(colours)
         self._fill_colours()
-        legend = self._combo((("auto", "Automatic"), ("right", "Right of the plot"),
-                              ("bottom", "Under the plot"), ("off", "Hidden")),
+        legend = self._combo((("auto", "Automatic"),) + LEGEND_PLACES + (("off", "Hidden"),),
                              "off" if not gen.get("legend", True)
                              else gen.get("legend_pos", "auto"))
-        self._row("Legend", legend, "Automatic: inside the plot, or beside it when it "
-                  "lists series (as in Visualize Statistics)")
+        self._row("Legend", legend, "Where the legend goes. Automatic: beside the plot when "
+                  "it lists colours (bars, slices, series), inside it for lines and points, "
+                  "in the top corner that hides the least of them (as in Visualize Statistics)")
+        see_through = QSpinBox()
+        see_through.setRange(0, 100)
+        see_through.setSingleStep(10)
+        see_through.setSuffix(" %")
+        see_through.setValue(legend_transparency(gen))
+        see_through.setFixedHeight(self.metrics.control_h)
+        self._row("Transparency", see_through, "The legend box's transparency: the plot "
+                  "shows through it, its entries stay solid (a legend above or under the "
+                  "plot has no box)")
+
+        def box_shown():
+            see_through.setEnabled(legend.currentData() not in ("off", "top", "bottom"))
+
+        box_shown()
         grid = self._tick("Grid lines", fmt.get("grid", True))
         axis = self._tick("Axis lines", fmt.get("axis_lines", True))
         grid.setVisible(axes and self.plot["type"] != "heat")
@@ -1750,6 +1873,8 @@ class PlotProperties(QScrollArea):
             gen["legend"] = legend.currentData() != "off"
             if legend.currentData() != "off":
                 gen["legend_pos"] = legend.currentData()
+            gen["legend_transparency"] = see_through.value()
+            box_shown()
             fmt["grid"] = grid.isChecked()
             fmt["axis_lines"] = axis.isChecked()
             self._changed(False)
@@ -1757,8 +1882,296 @@ class PlotProperties(QScrollArea):
         for e in (title, x_title, y_title, desc):
             e.editingFinished.connect(changed)
         legend.currentIndexChanged.connect(changed)
+        see_through.valueChanged.connect(changed)
         grid.toggled.connect(changed)
         axis.toggled.connect(changed)
+
+    # ---- Edit plot: the card of the part selected -------------------------
+    def show_edit(self, part, plot, on_change):
+        """The card while the plot is edited: the settings of the part of
+        the canvas selected (*part*, from the plot view), or how to pick
+        one.  Changes go into *plot*'s canvas; *on_change(base, tag)* is
+        called after each (*base*: the plot is drawn again, not only its
+        objects)."""
+        m = self.metrics
+        self.plot = None                         # the usual settings are frozen
+        self._quiet = True
+        self._card()
+        self._labels = []
+        self.title_edit = self.colour_lay = self.summary_grid = self.layer_combo = None
+        self._layer_pending = False
+        self.edit_part = part
+        canvas = PE.canvas_of(plot)
+        t = self.theme
+        if part is None:
+            self._header("Edit plot")
+            self._note("Click a part of the plot to change its look: the canvas, the grid "
+                       "lines, a series, a trend or reference line, a guide, or an object "
+                       "added with Add.")
+            self._note("Add puts a text box, a horizontal or vertical line, an arrow or a "
+                       "picture on the plot. Drag an object to move it; Delete removes it.")
+            self._note("Titles, axes, the legend, colours and point shapes are set outside "
+                       "Edit plot: turn it off to change them.")
+            self.lay.addStretch(1)
+            self._label_width = W.align_labels(self._labels)
+            self._quiet = False
+            return
+        self._header(PE.describe(part))
+        kind = part.get("kind")
+        if kind == "object":
+            target = next((o for o in canvas["objects"] if o.get("id") == part.get("id")), {})
+            tag_base, base = part.get("id"), False
+        else:
+            key = part.get("key")
+            tag_base, base = key, True
+
+            def target_style(k=key):
+                return canvas["style"].setdefault(k, {})
+            target = dict(canvas["style"].get(key) or {})
+
+        def get(name, default=None, store=None):
+            if kind == "object":
+                return target.get(name, default)
+            st = canvas["style"].get(store or part.get("key")) or {}
+            return st.get(name, default)
+
+        def put(name, value, store=None):
+            if kind == "object":
+                target[name] = value
+            else:
+                canvas["style"].setdefault(store or part.get("key"), {})[name] = value
+            if not self._quiet:
+                on_change(base, f"{tag_base}:{name}")
+
+        def colour_row(label, name, default, null_text=None, tip="", store=None):
+            btn = QgsColorButton()
+            btn.setFixedHeight(m.control_h)
+            btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            btn.setAllowOpacity(False)
+            btn.setDefaultColor(QColor(default))
+            btn.setShowNull(bool(null_text), null_text or "")
+            current = get(name, None, store)
+            if current:
+                btn.setColor(QColor(current))
+            elif null_text and current == "":
+                btn.setToNull()
+            elif null_text and current is None and not default:
+                btn.setToNull()
+            else:
+                btn.setColor(QColor(default))
+            btn.colorChanged.connect(
+                lambda c: put(name, c.name() if c.isValid() else "", store))
+            self._row(label, btn, tip)
+            return btn
+
+        def number_row(label, name, default, lo, hi, step=0.5, decimals=1, suffix="",
+                       tip="", store=None):
+            box = QDoubleSpinBox()
+            box.setRange(lo, hi)
+            box.setDecimals(decimals)
+            box.setSingleStep(step)
+            box.setSuffix(suffix)
+            box.setFixedHeight(m.control_h)
+            box.setMinimumWidth(50)
+            box.setValue(float(get(name, default, store)))
+            box.valueChanged.connect(lambda v: put(name, float(v), store))
+            self._row(label, box, tip)
+            return box
+
+        def transparency_row(name="alpha", label="Transparency", store=None):
+            box = QSpinBox()
+            box.setRange(0, 100)
+            box.setSuffix(" %")
+            box.setFixedHeight(m.control_h)
+            box.setValue(100 - int(round(float(get(name, 100, store)))))
+            box.valueChanged.connect(lambda v: put(name, 100 - int(v), store))
+            self._row(label, box, "0 %: solid; 100 %: invisible")
+            return box
+
+        def dash_row(name="dash", default="solid", label="Dash", store=None):
+            box = self._combo([(k, text, PE.dash_icon(k, t.text)) for k, text in PE.DASHES],
+                              get(name, default, store))
+            box.setIconSize(QSize(32, 16))
+            box.currentIndexChanged.connect(lambda _i: put(name, box.currentData(), store))
+            self._row(label, box)
+            return box
+
+        def choice_row(label, name, items, default):
+            box = self._combo(items, get(name, default))
+            box.currentIndexChanged.connect(lambda _i: put(name, box.currentData()))
+            self._row(label, box)
+            return box
+
+        def tick(text, name, default, store=None):
+            box = self._tick(text, get(name, default, store))
+            box.toggled.connect(lambda on: put(name, bool(on), store))
+            return box
+
+        if kind == "background":
+            colour_row("Colour", "colour", "", null_text="No fill",
+                       tip="The canvas behind the data")
+            transparency_row()
+        elif kind in ("grid_h", "grid_v"):
+            colour_row("Colour", "colour", t.border_soft)
+            number_row("Width", "width", 1.0, 0.2, 10, 0.2, 1, " px")
+            dash_row()
+            self._note("Grid lines in Appearance shows or hides them.")
+        elif kind == "series" and part.get("what") == "line":
+            number_row("Width", "width", 2.0, 0.2, 12, 0.2, 1, " px")
+            dash_row()
+            tick("Point markers", "markers", True)
+            self._note("Its colour is set in Appearance.")
+        elif kind == "series" and part.get("what") == "bar":
+            colour_row("Outline", "outline", "", null_text="No outline")
+            number_row("Outline width", "outline_width", 1.0, 0.2, 8, 0.2, 1, " px")
+            transparency_row()
+            if self_type(plot) in ("bar", "combo"):
+                box = QSpinBox()
+                box.setRange(10, 100)
+                box.setSuffix(" %")
+                box.setFixedHeight(m.control_h)
+                box.setValue(int(get("bar_width", 82, "bars")))
+                box.valueChanged.connect(lambda v: put("bar_width", int(v), "bars"))
+                self._row("Bar width", box, "The share of each category's space the bars "
+                          "take (every series)")
+            self._note("Its colour is set in Appearance.")
+        elif kind == "series" and part.get("what") == "points":
+            number_row("Size", "point_size", 7.0, 1, 60, 0.5, 1, " px",
+                       "The points' size (Size by in Data sizes them instead)")
+            transparency_row()
+            colour_row("Outline", "outline", "", null_text="Automatic",
+                       tip="Automatic: a darker shade of the point")
+            box = self._tick("No outline", get("outline") == "")
+            box.toggled.connect(lambda on: put("outline", "" if on else None))
+            self._note("Its colour and shape are set in Appearance.")
+        elif kind == "slices":
+            colour_row("Outline", "outline", t.base)
+            number_row("Outline width", "outline_width", 1.5, 0, 8, 0.5, 1, " px",
+                       "0: no outline")
+            transparency_row()
+            self._note("The slices' colours are set in Appearance.")
+        elif kind in ("line", "guide"):
+            key = part.get("key", "")
+            fixed_colour = key in ("line:mean", "line:median", "line:std")
+            width = {"line:normal": 1.8, "line:reference": 1.8}.get(key, 1.6)
+            if key.startswith("line:trend"):
+                width = 2.0
+            dash = "dot" if key == "line:std" else ("dash" if fixed_colour or kind == "guide"
+                                                    else "solid")
+            if not fixed_colour:
+                default = t.danger if kind == "guide" or key == "line:reference" \
+                    else ("#ECEFF1" if t.dark else "#37474F")
+                colour_row("Colour", "colour", default)
+            number_row("Width", "width", width, 0.2, 12, 0.2, 1, " px")
+            dash_row(default=dash)
+            if fixed_colour:
+                self._note("Its colour is set beside its tick under Statistics on the "
+                           "chart.")
+            elif kind == "guide":
+                self._note("Its value and label are set under Guides.")
+        elif kind == "object":
+            self._object_rows(target, put, get, colour_row, number_row, transparency_row,
+                              dash_row, choice_row, on_change)
+        self.lay.addStretch(1)
+        self._label_width = W.align_labels(self._labels)
+        self._quiet = False
+
+    def _object_rows(self, obj, put, get, colour_row, number_row, transparency_row,
+                     dash_row, choice_row, on_change):
+        """The settings of an added object (Edit plot)."""
+        m, t = self.metrics, self.theme
+        k = obj.get("kind")
+        if k == "text":
+            edit = QPlainTextEdit(obj.get("text", ""))
+            edit.setFixedHeight(m.control_h * 3)
+            edit.textChanged.connect(lambda: put("text", edit.toPlainText()))
+            self._row("Text", edit)
+            fonts = QFontComboBox()
+            fonts.setFixedHeight(m.control_h)
+            # long font names never widen the card: the box shrinks, its list does not
+            fonts.setSizeAdjustPolicy(
+                QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            fonts.setMinimumContentsLength(6)
+            fonts.setMinimumWidth(80)
+            if obj.get("font"):
+                fonts.setCurrentFont(QFont(obj["font"]))
+            fonts.currentFontChanged.connect(lambda f: put("font", f.family()))
+            self._row("Font", fonts)
+            number_row("Size", "size", 10.0, 4, 96, 1, 1, " pt")
+            colour_row("Colour", "colour", t.text_strong)
+            styles = QWidget()                     # B, I, U toggles, as in a text editor
+            sl = QHBoxLayout(styles)
+            sl.setContentsMargins(0, 0, 0, 0)
+            sl.setSpacing(m.gap)
+            for name, letter, tip in (("bold", "B", "Bold"), ("italic", "I", "Italic"),
+                                      ("underline", "U", "Underline")):
+                btn = QToolButton()
+                btn.setText(letter)
+                btn.setToolTip(tip)
+                btn.setCheckable(True)
+                btn.setChecked(bool(obj.get(name)))
+                btn.setFixedSize(m.control_h, m.control_h)
+                f = btn.font()
+                f.setBold(name == "bold")
+                f.setItalic(name == "italic")
+                f.setUnderline(name == "underline")
+                btn.setFont(f)
+                btn.toggled.connect(lambda on, n=name: put(n, bool(on)))
+                sl.addWidget(btn)
+            sl.addStretch(1)
+            self._row("Style", styles)
+            choice_row("Align", "align", PE.ALIGNS, "left")
+            self.lay.addWidget(W.section_header("Box"))
+            colour_row("Fill", "fill", t.base, null_text="No fill")
+            transparency_row("fill_alpha", "Transparency")
+            colour_row("Border", "border", t.border, null_text="No border")
+            number_row("Border width", "border_width", 1.0, 0, 10, 0.5, 1, " px")
+            dash_row("border_dash", "solid", "Border dash")
+            number_row("Corners", "radius", 4.0, 0, 40, 1, 0, " px", "Rounded corners")
+            number_row("Padding", "padding", 6.0, 0, 40, 1, 0, " px",
+                       "Room between the border and the text")
+            self._note("Drag the box to move it, its right edge to set its width.")
+        elif k in ("hline", "vline"):
+            colour_row("Colour", "colour", t.text_strong)
+            number_row("Width", "width", 1.6, 0.2, 12, 0.2, 1, " px")
+            dash_row()
+            transparency_row()
+            self._note("It crosses the whole plot; drag it to move it.")
+        elif k == "arrow":
+            colour_row("Colour", "colour", t.text_strong)
+            number_row("Width", "width", 2.0, 0.2, 12, 0.2, 1, " px")
+            dash_row()
+            choice_row("Head", "head", PE.HEADS, "end")
+            number_row("Head size", "head_size", 10.0, 4, 40, 1, 0, " px")
+            transparency_row()
+            self._note("Drag the arrow to move it, its ends to point it.")
+        elif k == "picture":
+            transparency_row()
+            colour_row("Border", "border", t.border, null_text="No border")
+            number_row("Border width", "border_width", 1.0, 0, 10, 0.5, 1, " px")
+            replace = W.button(m, "Replace picture…", icons.native(icons.OPEN),
+                               "Choose another picture file")
+
+            def choose():
+                path, _f = QFileDialog.getOpenFileName(
+                    self, "Picture", "", "Pictures (*.png *.jpg *.jpeg *.svg *.bmp *.gif)")
+                if not path:
+                    return
+                data, error = PE.picture_data(path)
+                if data is None:
+                    QMessageBox.warning(self, "Picture", error)
+                    return
+                obj.update(data)
+                on_change(False, f"{obj.get('id')}:picture")
+
+            replace.clicked.connect(choose)
+            holder = QWidget()
+            hl = QHBoxLayout(holder)
+            hl.setContentsMargins(0, 0, 0, 0)
+            hl.addWidget(replace)
+            hl.addStretch(1)
+            self.lay.addWidget(holder)
+            self._note("Drag the picture to move it, its corner to size it.")
 
     def set_series(self, names):
         """The series of the last build, for the colour rows."""
@@ -1934,10 +2347,17 @@ class DataPlotPanel(QWidget):
         self.reader = JobRunner(self)
         self.builder = JobRunner(self)
         self.selector = JobRunner(self)
-        self.layer = None
+        self._editing = False                # Edit plot is on (the plot frozen)
+        self._edit_plot = None               # the plot being edited (saved on Save edits)
+        self._stale = False                  # its records changed while frozen
+        self._history, self._hist_i, self._saved_i = [], 0, 0
+        self._last_tag, self._last_time = None, 0.0
+        self.layer = None                    # the layer of the plot shown
+        self._new_layer = None               # where New plot starts when no plot is shown
         self.plot_id = None
-        self.scope = "all"
+        self.scope = "all"                   # the records of the plot shown
         self.table = None
+        self._data_table = None              # the table the plot shown was built from
         self._table_info = None              # (scope key, fields, classes) of the table
         self.data = None
         self.model = None
@@ -1973,7 +2393,8 @@ class DataPlotPanel(QWidget):
         root.setContentsMargins(m.margin, m.margin, m.margin, m.margin)
         root.setSpacing(8)
 
-        # top row, as the Pivot Table's: Layer, the records, the actions
+        # top row: Plots | the Edit plot group | Add, then the records and
+        # the actions at the right
         top = QHBoxLayout()
         top.setSpacing(m.gap)
         # hides the Plots card for a wider plot; every window opens with it shown
@@ -1981,20 +2402,31 @@ class DataPlotPanel(QWidget):
                                   "Show or hide the list of plots", checkable=True)
         self.plots_btn.setChecked(True)
         top.addWidget(self.plots_btn)
-        top.addSpacing(m.gap)
-        top.addWidget(W.label("Layer", "dim"))
-        self.layer_combo = W.LayerCombo(m)
-        self.layer_combo.setFilters(VECTOR_LAYER_FILTER)
-        self.layer_combo.setMinimumWidth(200)
-        self.layer_combo.setMaximumWidth(260)
-        self.layer_combo.layerChanged.connect(self._on_combo_layer)
-        top.addWidget(self.layer_combo)
-        top.addSpacing(10)
-        self.scope_label = W.ElideLabel()
-        self.scope_label.setMinimumWidth(110)
-        self.scope_label.setSizePolicy(QSizePolicy.Policy.Preferred,
-                                       QSizePolicy.Policy.Preferred)
-        top.addWidget(self.scope_label)
+        top.addWidget(W.vseparator(m))
+        # Edit plot, as the editing buttons of Attribute Explorer
+        self.edit_btn = W.button(m, "Edit plot", icons.native(icons.TOGGLE_EDIT),
+                                 "Edit the look of what is inside the plot and add text, "
+                                 "lines, arrows and pictures; the plot and its settings "
+                                 "are frozen meanwhile", checkable=True)
+        self.edit_btn.toggled.connect(self._on_edit_toggled)
+        self.save_edits_btn = W.button(m, "Save edits", icons.native(icons.SAVE_EDITS),
+                                       "Keep the changes made in Edit plot")
+        self.save_edits_btn.clicked.connect(self.save_edits)
+        self.undo_btn = W.square_button(m, icons.native(icons.UNDO), "Undo (Ctrl+Z)")
+        self.undo_btn.clicked.connect(self.undo_edit)
+        self.redo_btn = W.square_button(m, icons.native(icons.REDO), "Redo (Ctrl+Y)")
+        self.redo_btn.clicked.connect(self.redo_edit)
+        for b in (self.edit_btn, self.save_edits_btn, self.undo_btn, self.redo_btn):
+            top.addWidget(b)
+        top.addWidget(W.vseparator(m))
+        self.add_menu = QMenu(self)
+        for kind, text in PE.ADD_KINDS:
+            self.add_menu.addAction(PE.kind_icon(kind, self.theme.text), text).triggered.connect(
+                lambda _c=False, k=kind: self.add_object(k))
+        self.add_btn = W.button(m, "Add to plot", icons.native(icons.ADD),
+                                "Add a text box, a horizontal or vertical line, an arrow "
+                                "or a picture to the plot", menu=self.add_menu)
+        top.addWidget(self.add_btn)
         row = W.ButtonRow(m)
         row.add_stretch()
         self.scope_menu = QMenu(self)
@@ -2039,9 +2471,17 @@ class DataPlotPanel(QWidget):
         self.view.rowsPicked.connect(self._on_rows_picked)
         self.view.rowsMenu.connect(self._on_rows_menu)
         self.view.previewPicked.connect(self._on_preview)
+        self.view.partSelected.connect(self._on_part_selected)
+        self.view.toolChanged.connect(
+            lambda kind: self.status.set_status(EDITING_HINT)
+            if kind is None and self._editing else None)
+        self.view.canvasEdited.connect(self._on_canvas_edited)
         split.addWidget(self.view)
         self.props = PlotProperties(self.theme, m)
         self.props.edited.connect(self._on_edited)
+        # after the signal: the card is rebuilt for the new layer's fields
+        self.props.layerChosen.connect(
+            lambda layer: QTimer.singleShot(0, lambda: self._change_layer(layer)))
         split.addWidget(self.props)
         split.setStretchFactor(0, 0)
         split.setStretchFactor(1, 1)
@@ -2052,6 +2492,9 @@ class DataPlotPanel(QWidget):
         self.status = W.StatusStrip(m)
         self.status.cancelRequested.connect(self._cancel)
         root.addWidget(self.status)
+        # Ctrl+Z and Ctrl+Y go to the plot while it is edited (not QGIS's undo)
+        self.view.editKey.connect(lambda k: self.undo_edit() if k == "undo"
+                                  else self.redo_edit())
         self.view.set_message("Choose a layer")
         self._update_scope_label()
 
@@ -2076,6 +2519,7 @@ class DataPlotPanel(QWidget):
         self.plot_list.setIconSize(QSize(20, 20))
         self.plot_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.plot_list.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.plot_list.setItemDelegate(_PlotItemDelegate(self.theme, self.plot_list))
         self.plot_list.currentRowChanged.connect(self._on_row_changed)
         self.plot_list.itemDoubleClicked.connect(lambda _i: self.rename_plot())
         self.plot_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -2122,40 +2566,96 @@ class DataPlotPanel(QWidget):
     # ====================================================================
 
     def window_title(self):
-        name = self.layer.name() if self.layer is not None else ""
-        return f"Data Plot — {name}" if name else "Data Plot"
+        return "Data Plot"
 
     def current_plot(self):
-        if self.layer is None or not self.plot_id:
+        if not self.plot_id:
             return None
-        return self.store.get(self.layer.id(), self.plot_id)
+        return self.store.get(self.plot_id)
+
+    @staticmethod
+    def _layer_of(plot):
+        """The layer a plot is made from (None while it is not in the project)."""
+        layer = QgsProject.instance().mapLayer(plot.get("layer") or "") if plot else None
+        return layer if isinstance(layer, QgsVectorLayer) else None
+
+    @staticmethod
+    def _in_project(layer):
+        """*layer* is a valid vector layer of the project (not one removed,
+        or deleted while the project closes)."""
+        try:
+            return (isinstance(layer, QgsVectorLayer) and layer.isValid()
+                    and QgsProject.instance().mapLayer(layer.id()) is layer)
+        except RuntimeError:                     # deleted under us
+            return False
+
+    def _default_layer(self):
+        """The layer a new plot starts on when no plot is shown: the layer
+        last chosen for it, the active layer, else the project's first
+        vector layer."""
+        if self._in_project(self._new_layer):
+            return self._new_layer
+        active = self.iface.activeLayer() if self.iface is not None else None
+        if self._in_project(active):
+            return active
+        for layer in QgsProject.instance().mapLayers().values():
+            if isinstance(layer, QgsVectorLayer) and layer.isValid():
+                return layer
+        return None
 
     def set_layer(self, layer, plot_id=None):
-        if layer is not self.layer:
-            self._disconnect_layer()
-            for runner in (self.reader, self.builder, self.selector):
-                runner.new_generation()
-            self.layer = layer
-            self.table = None
-            self._table_info = None
-            self.data = None
-            self.plot_id = None
-            self._revision = 0
-            self.layer_combo.blockSignals(True)
-            self.layer_combo.setLayer(layer)
-            self.layer_combo.blockSignals(False)
-            if self.scope == "extent" and layer is not None and not layer.isSpatial():
-                self.scope = "all"
-            if layer is not None:
-                self._connect_layer()
-            self.titleChanged.emit()
-        self._fill_list(plot_id)
-        self._update_scope_button()
-        self._update_buttons()
+        """Show *plot_id*, else the first plot of *layer* (a layer without
+        plots: the plot shown stays, and New plot starts on *layer*).
+        None: the layer shown left the project (or the project closed)."""
         if layer is None:
-            self.props.set_plot(None, None)
-            self.view.set_message("Choose a layer")
-            self.status.set_status("Ready")
+            self._attach(None)
+            self._fill_list()
+            return
+        plots = self.store.plots(layer.id())
+        if plot_id is None and plots:
+            current = self.current_plot()
+            keep = current is not None and current.get("layer") == layer.id()
+            plot_id = current["id"] if keep else plots[0].get("id")
+        if plot_id is not None:
+            self._fill_list(plot_id)
+            return
+        self._new_layer = layer
+        if self.current_plot() is None:
+            self._attach(layer)
+        self._fill_list()
+
+    def _attach(self, layer):
+        """Follow *layer* (the layer of the plot shown): its signals, its
+        Attribute Explorer, a fresh table."""
+        if layer is self.layer:
+            return
+        self._disconnect_layer()
+        for runner in (self.reader, self.builder, self.selector):
+            runner.new_generation()
+        self.layer = layer
+        self.table = None
+        self._table_info = None
+        self.data = None
+        self._data_table = None
+        self._revision = 0
+        if layer is not None:
+            self._connect_layer()
+        self.titleChanged.emit()
+
+    def layers_removed(self, layer_ids):
+        """Layers left the project: their plots stay in the list, marked."""
+        shown = self.layer is not None and self.layer.id() in layer_ids
+        if shown and self._editing:              # keep the edits made so far
+            self.stop_editing(ask=False)
+        if shown:
+            self._attach(None)
+        if self._new_layer is not None and not (self._in_project(self._new_layer)
+                                                and self._new_layer.id() not in layer_ids):
+            self._new_layer = None
+        # the project still holds them while they are being removed; the plot
+        # shown is shown again (its layer marked) when it was on one of them
+        QTimer.singleShot(0, lambda: None if self._closing else
+                          self._fill_list(self.plot_id if shown else None))
 
     def _connect_layer(self):
         lyr = self.layer
@@ -2167,7 +2667,7 @@ class DataPlotPanel(QWidget):
             (lyr.dataChanged, self._on_data),
             (lyr.subsetStringChanged, self._on_data),
             (lyr.updatedFields, self._on_schema),
-            (lyr.nameChanged, self.titleChanged.emit),
+            (lyr.nameChanged, self._on_layer_renamed),
             (lyr.rendererChanged, self._on_renderer),
         ]
         for sig, slot in pairs:
@@ -2187,16 +2687,29 @@ class DataPlotPanel(QWidget):
         self._layer_signals = []
         self._unwatch_explorer()
 
+    def _on_layer_renamed(self):
+        self._fill_list(self.plot_id)
+        self.titleChanged.emit()
+
     def _fill_list(self, select=None):
+        """Every plot of the project, each with its layer after its name."""
         lst = self.plot_list
         keep = select or self.plot_id
         lst.blockSignals(True)
         lst.clear()
-        plots = self.store.plots(self.layer.id()) if self.layer is not None else []
+        plots = self.store.plots()
         row = -1
         for i, plot in enumerate(plots):
-            item = QListWidgetItem(icons.plot_type(plot.get("type")), plot.get("name", "Plot"))
-            item.setToolTip(f"{plot.get('name', '')}\n{P.TYPE_LABELS.get(plot.get('type'), '')}")
+            layer = self._layer_of(plot)
+            name = plot.get("name", "Plot")
+            item = QListWidgetItem(icons.plot_type(plot.get("type")), name)
+            if layer is not None:
+                where = layer.name()
+            else:
+                where = f"{plot.get('layer_name') or 'its layer'}: not in the project"
+                item.setForeground(QColor(self.theme.text_dim))
+            item.setData(LAYER_ROLE, where)
+            item.setToolTip(f"{name}\n{P.TYPE_LABELS.get(plot.get('type'), '')} of {where}")
             item.setData(Qt.ItemDataRole.UserRole, plot.get("id"))
             lst.addItem(item)
             if plot.get("id") == keep:
@@ -2216,70 +2729,102 @@ class DataPlotPanel(QWidget):
         self._show_plot(item.data(Qt.ItemDataRole.UserRole) if item is not None else None)
 
     def _show_plot(self, plot_id):
-        self.plot_id = plot_id
-        plot = self.current_plot()
+        """Show a plot on its own layer, with its own records."""
+        plot = self.store.get(plot_id) if plot_id else None
+        self.plot_id = plot.get("id") if plot else None
+        if plot is not None:
+            layer = self._layer_of(plot)
+            self._attach(layer)
+            scope = plot.get("scope", "all")
+            if scope == "extent" and layer is not None and not layer.isSpatial():
+                scope = "all"
+            if scope != self.scope:
+                self.scope = scope
+                self._watch_explorer()
+        else:
+            self._attach(self._default_layer())
         self.data = None
+        self._data_table = None
+        self._update_scope_button()
         self.props.set_plot(copy.deepcopy(plot) if plot else None,
                             self.layer.fields() if self.layer is not None else None)
         self._update_buttons()
         if plot is None:
-            if self.layer is not None:
-                self.view.set_message(f"{self.layer.name()} has no plots yet.\n"
-                                      "Choose New plot to make one.")
-                self.status.set_status("Choose New plot to make a plot of this layer")
+            self.view.set_message("No plots yet.\nChoose New plot to make one."
+                                  if not self.store.plots() else "Choose a plot")
+            self.status.set_status("Choose New plot to make a plot")
+            return
+        if self.layer is None:
+            text = (f"The layer of this plot ({plot.get('layer_name') or 'unknown'}) is not "
+                    "in the project: choose a layer in Data")
+            self.view.set_message(text)
+            self.status.set_status(text, "warning")
             return
         self.load()
 
     def _update_buttons(self):
-        has_layer = self.layer is not None
         has_plot = self.current_plot() is not None
-        self.new_btn.setEnabled(has_layer)
-        for b in (self.dup_btn, self.del_btn, self.up_btn, self.down_btn, self.window_btn,
-                  self.export_btn):
-            b.setEnabled(has_plot)
-        self.scope_btn.setEnabled(has_layer)
-        self.clear_btn.setEnabled(has_layer)
-        self.more_btn.setEnabled(has_layer)
+        has_layer = self.layer is not None
+        editing = self._editing
+        free = not editing                       # frozen while the plot is edited
+        self.new_btn.setEnabled(free and (has_layer or self._default_layer() is not None))
+        for b in (self.dup_btn, self.del_btn, self.up_btn, self.down_btn, self.window_btn):
+            b.setEnabled(free and has_plot)
+        self.export_btn.setEnabled(has_plot)
+        self.scope_btn.setEnabled(free and has_plot and has_layer)
+        self.clear_btn.setEnabled(free and has_layer)
+        self.more_btn.setEnabled(free)
+        self.plot_list.setEnabled(free)
+        self.edit_btn.setEnabled(editing or (has_plot and has_layer))
+        self.save_edits_btn.setEnabled(editing and self._hist_i != self._saved_i)
+        self.undo_btn.setEnabled(editing and self._hist_i > 0)
+        self.redo_btn.setEnabled(editing and self._hist_i < len(self._history) - 1)
+        self.add_btn.setEnabled(editing)
 
-    def _on_store_changed(self, layer_id, plot_id):
-        if self._writing or self._closing:
-            return
-        if layer_id == "":
-            if self.layer is not None:
-                self._fill_list()
-            return
-        if self.layer is None or layer_id != self.layer.id():
+    def _on_store_changed(self, _layer_id, plot_id):
+        if self._writing or self._closing or self._editing:
             return
         if plot_id and plot_id == self.plot_id:
-            self._show_plot(plot_id)              # edited in another window
+            self._fill_list(plot_id)              # edited in another window
         else:
             self._fill_list()
 
     def _write(self, plot):
+        if self.layer is not None and plot.get("layer") == self.layer.id():
+            plot["layer_name"] = self.layer.name()
         self._writing = True
         try:
-            self.store.update(self.layer.id(), plot)
+            self.store.update(plot)
         finally:
             self._writing = False
 
-    def new_plot(self, ptype):
-        if self.layer is None:
+    def _add(self, plot):
+        self._writing = True
+        try:
+            pid = self.store.add(plot, after=self.plot_id)
+        finally:
+            self._writing = False
+        self._fill_list(pid)
+        return pid
+
+    def new_plot(self, ptype, scope=None, layer=None):
+        """A new plot of type *ptype* on *layer* (by default the layer of
+        the plot shown), with the records *scope*."""
+        layer = layer or self.layer or self._default_layer()
+        if layer is None:
             return
-        fields = self.layer.fields()
+        fields = layer.fields()
         pairs = [(fields.at(i).name(), F.field_kind(fields.at(i)))
                  for i in range(fields.count())]
-        names = {p.get("name") for p in self.store.plots(self.layer.id())}
+        names = {p.get("name") for p in self.store.plots()}
         base = P.TYPE_LABELS[ptype]
         name, n = base, 2
         while name in names:
             name, n = f"{base} {n}", n + 1
         plot = P.new_plot(ptype, pairs, name)
-        self._writing = True
-        try:
-            pid = self.store.add(self.layer.id(), plot, after=self.plot_id)
-        finally:
-            self._writing = False
-        self._fill_list(pid)
+        plot["layer"], plot["layer_name"] = layer.id(), layer.name()
+        plot["scope"] = scope or "all"
+        self._add(plot)
 
     def duplicate_plot(self):
         plot = self.current_plot()
@@ -2287,12 +2832,7 @@ class DataPlotPanel(QWidget):
             return
         twin = copy.deepcopy(plot)
         twin["name"] = f"{plot.get('name', 'Plot')} (copy)"
-        self._writing = True
-        try:
-            pid = self.store.add(self.layer.id(), twin, after=self.plot_id)
-        finally:
-            self._writing = False
-        self._fill_list(pid)
+        self._add(twin)
 
     def rename_plot(self):
         plot = self.current_plot()
@@ -2315,7 +2855,7 @@ class DataPlotPanel(QWidget):
             return
         self._writing = True
         try:
-            self.store.remove(self.layer.id(), plot["id"])
+            self.store.remove(plot["id"])
         finally:
             self._writing = False
         self.plot_id = None
@@ -2326,7 +2866,7 @@ class DataPlotPanel(QWidget):
             return
         self._writing = True
         try:
-            self.store.move(self.layer.id(), self.plot_id, delta)
+            self.store.move(self.plot_id, delta)
         finally:
             self._writing = False
         self._fill_list(self.plot_id)
@@ -2365,7 +2905,8 @@ class DataPlotPanel(QWidget):
             return
         if not path.lower().endswith(".json"):
             path += ".json"
-        body = {k: v for k, v in plot.items() if k != "id"}
+        # the plot without what ties it to this project (its id and its layer)
+        body = {k: v for k, v in plot.items() if k not in ("id", "layer")}
         try:
             with open(path, "w", encoding="utf-8") as fh:
                 json.dump({FILE_TAG: 1, "plot": body}, fh, indent=2)
@@ -2375,7 +2916,10 @@ class DataPlotPanel(QWidget):
         self.status.set_status(f"Plot saved to {path}", "success")
 
     def load_from_file(self, path=None):
-        if self.layer is None:
+        """A plot file made again on the layer of the plot shown (the layer
+        can then be changed in Data)."""
+        layer = self.layer or self._default_layer()
+        if layer is None:
             return
         if not path:
             path, _f = QFileDialog.getOpenFileName(self, "Load plot from file", "",
@@ -2391,18 +2935,197 @@ class DataPlotPanel(QWidget):
         except (OSError, ValueError, KeyError) as exc:
             QMessageBox.warning(self, "Load plot", f"The plot could not be loaded:\n{exc}")
             return
-        fields = self.layer.fields()
+        fields = layer.fields()
         missing = P.missing_fields(plot, [fields.at(i).name() for i in range(fields.count())])
-        self._writing = True
-        try:
-            pid = self.store.add(self.layer.id(), plot, after=self.plot_id)
-        finally:
-            self._writing = False
-        self._fill_list(pid)
+        plot["layer"], plot["layer_name"] = layer.id(), layer.name()
+        self._add(plot)
         if missing:
-            self.status.set_status("Plot loaded; this layer lacks the field(s) "
+            self.status.set_status(f"Plot loaded on {layer.name()}, which lacks the field(s) "
                                    + ", ".join(missing) + ": choose others in Data",
                                    "warning")
+
+    def _change_layer(self, layer):
+        """The plot shown moves to *layer* (Layer in Data): the fields with
+        the same names stay, the others are cleared."""
+        plot = self.current_plot()
+        if plot is None or layer is None:
+            return
+        plot = copy.deepcopy(plot)
+        fields = layer.fields()
+        gone = P.clear_missing_fields(plot, [fields.at(i).name() for i in range(fields.count())])
+        plot["layer"], plot["layer_name"] = layer.id(), layer.name()
+        if plot.get("scope") == "extent" and not layer.isSpatial():
+            plot["scope"] = "all"
+        self._write(plot)
+        self._fill_list(plot["id"])
+        if gone:
+            self.status.set_status(f"{layer.name()} has no field " + ", ".join(gone)
+                                   + ": choose others in Data", "warning")
+
+    # ====================================================================
+    # EDIT PLOT
+    # ====================================================================
+
+    def _on_edit_toggled(self, on):
+        if on and not self._editing:
+            if not self._start_editing():
+                self.edit_btn.blockSignals(True)
+                self.edit_btn.setChecked(False)
+                self.edit_btn.blockSignals(False)
+        elif not on and self._editing:
+            if not self.stop_editing():
+                self.edit_btn.blockSignals(True)
+                self.edit_btn.setChecked(True)
+                self.edit_btn.blockSignals(False)
+
+    def _start_editing(self):
+        """Freeze the plot and its settings; the canvas can be edited."""
+        plot = self.current_plot()
+        if plot is None or self.layer is None or self.data is None or self.model is None:
+            return False
+        self._editing = True
+        self._stale = False
+        self._edit_plot = copy.deepcopy(plot)
+        PE.canvas_of(self._edit_plot)
+        self._history = [copy.deepcopy(self._edit_plot["canvas"])]
+        self._hist_i = self._saved_i = 0
+        self._last_tag, self._last_time = None, 0.0
+        self.model.plot = self._edit_plot
+        self.view.set_model(self.model)
+        self.view.set_editing(True)
+        self.props.show_edit(None, self._edit_plot, self._on_canvas_card)
+        self._update_buttons()
+        self.status.set_status(EDITING_HINT)
+        return True
+
+    def stop_editing(self, ask=True):
+        """Leave Edit plot (asking about unsaved edits); False when the
+        user cancels."""
+        if not self._editing:
+            return True
+        if ask and self._hist_i != self._saved_i:
+            answer = QMessageBox.question(
+                self, "Edit plot", "Save the changes made to the plot?",
+                QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard
+                | QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Save)
+            if answer == QMessageBox.StandardButton.Cancel:
+                return False
+            if answer == QMessageBox.StandardButton.Save:
+                self.save_edits()
+        elif not ask and self._hist_i != self._saved_i:
+            self.save_edits()
+        self._editing = False
+        self._edit_plot = None
+        self.view.set_editing(False)
+        self.edit_btn.blockSignals(True)
+        self.edit_btn.setChecked(False)
+        self.edit_btn.blockSignals(False)
+        stale = self._stale
+        self._stale = False
+        self._update_buttons()
+        if stale:                                # the records changed meanwhile
+            self._show_plot(self.plot_id)
+        else:
+            plot = self.current_plot()
+            self.props.set_plot(copy.deepcopy(plot) if plot else None,
+                                self.layer.fields() if self.layer is not None else None)
+            self._redraw(plot)
+        return True
+
+    def confirm_close(self, _reason="close"):
+        """The window closes: ask about unsaved edits of Edit plot."""
+        return self.stop_editing(ask=True)
+
+    def save_edits(self):
+        if not self._editing:
+            return
+        self._write(copy.deepcopy(self._edit_plot))
+        self._saved_i = self._hist_i
+        self._update_buttons()
+        self.status.set_status("Edits saved: the plot keeps its new look", "success")
+
+    def undo_edit(self):
+        if self._editing and self._hist_i > 0:
+            self._hist_i -= 1
+            self._restore_edit()
+
+    def redo_edit(self):
+        if self._editing and self._hist_i < len(self._history) - 1:
+            self._hist_i += 1
+            self._restore_edit()
+
+    def _restore_edit(self):
+        self._edit_plot["canvas"] = copy.deepcopy(self._history[self._hist_i])
+        self._last_tag = None
+        sel = self.view.selected
+        if sel and sel.get("kind") == "object" and \
+                not any(o.get("id") == sel.get("id")
+                        for o in self._edit_plot["canvas"].get("objects", [])):
+            sel = None
+        self.view.selected = sel
+        self.view.refresh(base=True)
+        self.props.show_edit(sel, self._edit_plot, self._on_canvas_card)
+        self._update_buttons()
+
+    def _record(self, tag):
+        """A change to the canvas: a step to undo (quick changes of one
+        setting are one step)."""
+        now = time.monotonic()
+        snap = copy.deepcopy(self._edit_plot["canvas"])
+        same = (tag is not None and tag == self._last_tag and now - self._last_time < 1.5
+                and self._hist_i == len(self._history) - 1 and self._hist_i > self._saved_i)
+        if same:
+            self._history[self._hist_i] = snap
+        else:
+            del self._history[self._hist_i + 1:]
+            self._history.append(snap)
+            self._hist_i += 1
+        self._last_tag, self._last_time = tag, now
+        self._update_buttons()
+
+    def _on_canvas_card(self, base, tag):
+        """A setting changed in the Edit plot card."""
+        if not self._editing:
+            return
+        self._record(tag)
+        self.view.refresh(base=base)
+
+    def _on_canvas_edited(self, reason):
+        """An object added, moved, removed or reordered in the plot."""
+        if not self._editing:
+            return
+        sel = self.view.selected
+        tag = f"{reason}:{sel.get('id')}" if reason == "nudge" and sel else None
+        self._record(tag)
+        if reason in ("add", "delete"):
+            self.props.show_edit(self.view.selected, self._edit_plot, self._on_canvas_card)
+            self.status.set_status(EDITING_HINT)
+
+    def _on_part_selected(self, part):
+        if self._editing:
+            self.props.show_edit(part, self._edit_plot, self._on_canvas_card)
+
+    def add_object(self, kind):
+        """Add > a kind: the next click (a drag for an arrow) places it."""
+        if not self._editing:
+            return
+        picture = None
+        if kind == "picture":
+            path, _f = QFileDialog.getOpenFileName(
+                self, "Add picture", "", "Pictures (*.png *.jpg *.jpeg *.svg *.bmp *.gif)")
+            if not path:
+                return
+            picture, error = PE.picture_data(path)
+            if picture is None:
+                QMessageBox.warning(self, "Add picture", error)
+                return
+        self.view.set_tool(kind, picture)
+        self.view.setFocus()
+        hint = {"arrow": "Drag in the plot from where the arrow starts to where it points",
+                "hline": "Click in the plot where the horizontal line goes",
+                "vline": "Click in the plot where the vertical line goes"}.get(
+                    kind, f"Click in the plot where the {PE.KIND_LABELS[kind].lower()} goes")
+        self.status.set_status(hint + " (Esc: cancel)")
 
     # ====================================================================
     # RECORDS
@@ -2430,6 +3153,12 @@ class DataPlotPanel(QWidget):
             act.triggered.connect(lambda _c=False, k=key: self.set_scope(k))
 
     def set_scope(self, kind):
+        """The records of the plot shown (kept with the plot)."""
+        plot = self.current_plot()
+        if plot is not None and plot.get("scope", "all") != kind:
+            plot = copy.deepcopy(plot)
+            plot["scope"] = kind
+            self._write(plot)
         if kind == self.scope:
             return
         self.scope = kind
@@ -2438,12 +3167,14 @@ class DataPlotPanel(QWidget):
         self.load()
 
     def _update_scope_label(self):
-        text = f"Records: {SCOPE_LABELS[self.scope]}"
-        if self.table is not None and self.layer is not None:
-            text += f" ({len(self.table):,})"
-        self.scope_label.setText(text)
-        self.scope_label.setToolTip("The plots show these records and follow them as "
-                                    "they change; Change scope picks others")
+        """The records of the plot shown, in Change scope's tooltip (its menu
+        ticks them too)."""
+        text = SCOPE_LABELS[self.scope]
+        if self._shown_table is not None and self.layer is not None:
+            text += f" ({len(self._shown_table):,})"
+        self.scope_btn.setToolTip("Change scope\nThe plot shows " + text.lower()
+                                  + " and follows them as they change; the choice is kept "
+                                    "with the plot")
 
     def _update_scope_button(self):
         self._update_scope_label()
@@ -2480,9 +3211,8 @@ class DataPlotPanel(QWidget):
     def _on_explorer_gone(self, *_args):
         self._explorer = None
         if self.scope == "explorer" and not self._closing:
-            self.scope = "all"
+            self.set_scope("all")
             self._update_scope_button()
-            self.load()
             self.status.set_status("The Attribute Explorer closed: the plot shows all "
                                    "records", "warning")
 
@@ -2511,7 +3241,7 @@ class DataPlotPanel(QWidget):
         layer = self.layer
         if self.scope == "explorer":
             exp = self.explorer_lookup(layer)
-            if exp is None:
+            if exp is None:                      # no Attribute Explorer of this layer
                 self.scope = "all"
                 self._update_scope_button()
             else:
@@ -2542,6 +3272,9 @@ class DataPlotPanel(QWidget):
         """Read the records the current plot needs (only when the records
         or its fields changed), then build it."""
         if self._closing or self.layer is None:
+            return
+        if self._editing:                        # frozen: read again after Edit plot
+            self._stale = True
             return
         plot = self.current_plot()
         if plot is None:
@@ -2579,6 +3312,9 @@ class DataPlotPanel(QWidget):
         have = self._table_info
         if (self.table is not None and have is not None and have[0] == info
                 and all(n in have[1] for n, _i, _k in wanted)):
+            if self.reader.busy:                 # a read for another plot: not needed now
+                self.reader.new_generation()
+                self.status.set_busy(False)
             self.rebuild()
             return
         for runner in (self.reader, self.builder, self.selector):
@@ -2604,6 +3340,10 @@ class DataPlotPanel(QWidget):
                 return
             self.table = job.result
             self._table_info = (info, names_wanted)
+            plot = self.current_plot()
+            if plot is not None and any(n not in names_wanted for n in P.fields_used(plot)):
+                self.load()                      # the plot shown changed meanwhile
+                return
             self.rebuild()
 
         self.view.set_message(f"Reading {self.layer.name()}…")
@@ -2637,7 +3377,7 @@ class DataPlotPanel(QWidget):
         self._built_logs = (bool(axes.get("x_log")), bool(axes.get("y_log")))
         if len(table) <= SYNC_LIMIT:
             data = compute(table, plot)
-            self._apply(plot, data, self._selection(plot, data, table, sel_ids))
+            self._apply(plot, data, self._selection(plot, data, table, sel_ids), table)
             return
         self.builder.new_generation()
 
@@ -2654,7 +3394,7 @@ class DataPlotPanel(QWidget):
                     QgsMessageLog.logMessage(f"Data Plot failed:\n{job.error}", LOG_TAG)
                 return
             if table is self.table:
-                self._apply(*job.result)
+                self._apply(*job.result, table)
 
         self.status.set_status("Updating the plot…", "busy")
         self.builder.start("Data Plot: build", work, done, tag="build")
@@ -2669,7 +3409,7 @@ class DataPlotPanel(QWidget):
         t = plot["type"]
         if t in ("scatter", "qq"):
             # a record with several Y fields is several points: count it once
-            rows = np.unique(data.rows) if getattr(data, "series", None) is not None \
+            rows = data.record_rows if getattr(data, "record_rows", None) is not None \
                 else data.rows
             out["count"] = int(mask[rows].sum()) if len(data) else 0
             return out
@@ -2702,7 +3442,8 @@ class DataPlotPanel(QWidget):
             out["per"] = [int(mask[b.rows].sum()) if b.rows is not None else 0
                           for b in data.boxes]
             rows = [b.rows for b in data.boxes if b.rows is not None and len(b.rows)]
-            out["count"] = int(mask[np.unique(np.concatenate(rows))].sum()) if rows else 0
+            out["count"] = int(mask[P.unique_rows(np.concatenate(rows), len(table))].sum()) \
+                if rows else 0
             return out
         per, per_series = P.selected_per_position(data, mask)
         out["per"], out["per_series"] = per, per_series
@@ -2734,8 +3475,18 @@ class DataPlotPanel(QWidget):
                     out["part"] = [P.selected_sums(data, table, mask, f)[0] for f in fields]
         return out
 
-    def _apply(self, plot, data, sel):
+    @property
+    def _shown_table(self):
+        """The table the plot shown was built from: what draws it, its
+        numbers and the records a click picks (a newer read may wait for
+        its build, which is never mixed with an older plot)."""
+        if self.data is not None and self._data_table is not None:
+            return self._data_table
+        return self.table
+
+    def _apply(self, plot, data, sel, table=None):
         self.data = data
+        self._data_table = table if table is not None else self.table
         self._sel = sel
         self.props.set_series(self._colour_names(plot, data))
         self._redraw(plot)
@@ -2759,6 +3510,8 @@ class DataPlotPanel(QWidget):
         return list(data.series)
 
     def _redraw(self, plot=None):
+        if self._editing:                        # the plot being edited stays as it is
+            return
         plot = plot or self.current_plot()
         if plot is None or self.data is None:
             return
@@ -2771,7 +3524,7 @@ class DataPlotPanel(QWidget):
         m.plot = plot
         m.kind = plot["type"]
         m.data = self.data
-        m.table = self.table
+        m.table = self._shown_table
         gen = plot.get("general", {})
         m.title = gen.get("title") or P.default_title(plot)
         m.description = gen.get("description") or ""
@@ -2799,10 +3552,10 @@ class DataPlotPanel(QWidget):
                              for i, name in enumerate(names)]
                 shapes = fmt.get("shapes", {})
                 m.shapes = [shapes.get(str(name), "circle") for name in names]
-            elif d.get("colour") == "single" or self.table.classes is None:
+            elif d.get("colour") == "single" or self._shown_table.classes is None:
                 m.single = QColor(fmt.get("colour") or self.theme.bar)
             else:
-                m.colours = [QColor(c) for c in self.table.class_colours]
+                m.colours = [QColor(c) for c in self._shown_table.class_colours]
             return m
         data = self.data
         colours = fmt.get("colours", {})
@@ -2980,22 +3733,22 @@ class DataPlotPanel(QWidget):
         """Records the plot shows."""
         t = plot["type"]
         if t == "scatter":
-            return len(np.unique(data.rows)) if data.series is not None else len(data)
+            return len(data.record_rows) if data.record_rows is not None else len(data)
         if t == "pie":
             if data.fields is None:
                 return sum(data.records)
-            return len(P.pie_rows(data, self.table, range(len(data))))
+            return len(P.pie_rows(data, self._shown_table, range(len(data))))
         if t == "histogram":
             return len(data.rows) if data.rows is not None else 0
         if t == "box":
             rows = [b.rows for b in data.boxes if b.rows is not None and len(b.rows)]
-            return len(np.unique(np.concatenate(rows))) if rows else 0
+            return len(P.unique_rows(np.concatenate(rows), len(self._shown_table))) if rows else 0
         if t == "qq":
             return len(data)
         if t == "matrix":
-            any_value = np.zeros(len(self.table), dtype=bool)
+            any_value = np.zeros(len(self._shown_table), dtype=bool)
             for f in data.fields:
-                any_value |= ~np.isnan(self.table.np(f))
+                any_value |= ~np.isnan(self._shown_table.np(f))
             return int(any_value.sum())
         if t in ("heat", "calendar", "clock"):
             return int((data.cell_of >= 0).sum())
@@ -3003,7 +3756,7 @@ class DataPlotPanel(QWidget):
 
     def _summary_rows(self, plot, data, n_sel):
         """The Summary section's rows (as the Pivot Table chart's)."""
-        n = len(self.table) if self.table is not None else 0
+        n = len(self._shown_table) if self._shown_table is not None else 0
         rows = [("Records", F.format_number(n), "Records read: " + SCOPE_LABELS[self.scope])]
         t = plot["type"]
         if t == "pie":
@@ -3126,10 +3879,6 @@ class DataPlotPanel(QWidget):
         self._write(plot)
         self._redraw(plot)
 
-    def _on_combo_layer(self, layer):
-        if layer is not None and layer is not self.layer:
-            self.set_layer(layer)
-
     def _on_data(self, *_args):
         self._revision += 1
         if self.current_plot() is not None:
@@ -3162,7 +3911,10 @@ class DataPlotPanel(QWidget):
             return []
 
     def _update_selection(self):
-        plot, data, table = self.current_plot(), self.data, self.table
+        if self._editing:                        # frozen: drawn again after Edit plot
+            self._stale = True
+            return
+        plot, data, table = self.current_plot(), self.data, self._shown_table
         if plot is None or data is None or table is None or self._closing:
             return
         sel_ids = self._selected_ids()
@@ -3189,9 +3941,9 @@ class DataPlotPanel(QWidget):
     # ====================================================================
 
     def _fids(self, rows):
-        if self.table is None or rows is None:
+        if self._shown_table is None or rows is None:
             return []
-        return [int(v) for v in self.table.np(None)[rows]]
+        return [int(v) for v in self._shown_table.np(None)[rows]]
 
     def _on_rows_picked(self, rows, add):
         fids = self._fids(rows)
@@ -3341,7 +4093,7 @@ class DataPlotPanel(QWidget):
                              per[k] if k < len(per) else 0])
             return header, rows
         if t == "qq":
-            fids = self.table.np(None)[data.rows]
+            fids = self._shown_table.np(None)[data.rows]
             header = ["Feature id", data.x_name, data.y_name, "Selected"]
             rows = [[int(fids[k]), float(data.x[k]), float(data.y[k]),
                      "Yes" if sel is not None and sel[data.rows[k]] else ""]
@@ -3349,8 +4101,8 @@ class DataPlotPanel(QWidget):
             return header, rows
         if t == "scatter" and data.series is not None:
             # several Y fields: a row per record, a column per Y field
-            order = np.unique(data.rows)
-            where = np.full(len(self.table), -1, dtype=np.int64)
+            order = data.record_rows
+            where = np.full(len(self._shown_table), -1, dtype=np.int64)
             where[order] = np.arange(len(order))
             n = len(data.names)
             xs = [None] * len(order)
@@ -3359,8 +4111,8 @@ class DataPlotPanel(QWidget):
                 i = int(where[data.rows[k]])
                 xs[i] = float(data.x[k])
                 ys[i][int(data.series[k])] = float(data.y[k])
-            sizes = self.table.np(d["size"]) if data.size is not None else None
-            fids = self.table.np(None)
+            sizes = self._shown_table.np(d["size"]) if data.size is not None else None
+            fids = self._shown_table.np(None)
             header = ["Feature id", d["x"]] + list(data.names) + \
                 ([d["size"]] if sizes is not None else []) + ["Selected"]
             rows = []
@@ -3379,14 +4131,14 @@ class DataPlotPanel(QWidget):
                             row[i] = value_text(row[i], h)
             return header, rows
         if t == "scatter":
-            fids = self.table.np(None)[data.rows]
+            fids = self._shown_table.np(None)[data.rows]
             header = ["Feature id", d["x"], d["y"]] + ([d["size"]] if data.size is not None
                                                         else [])
             if data.classes is not None:
                 header.append("Legend class")
             header.append("Selected")
             rows = []
-            labels = self.table.class_labels
+            labels = self._shown_table.class_labels
             for k in range(len(data)):
                 row = [int(fids[k]), float(data.x[k]), float(data.y[k])]
                 if data.size is not None:
@@ -3450,3 +4202,4 @@ class DataPlotPanel(QWidget):
         self._disconnect_layer()
         self.table = None
         self.data = None
+        self._data_table = None

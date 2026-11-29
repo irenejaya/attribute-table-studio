@@ -250,11 +250,10 @@ class ExplorerPanel(EditingMixin, BrowseMixin, QWidget):
         self.chart_btn = row.add(W.square_button(
             m, icons.native(icons.CHART), "Visualize Statistics\nA full chart of the "
             "selected column (or of the column of the current cell)"))
-        from .plot_view import fill_type_menu
-        plot_menu = fill_type_menu(QMenu(self), self._open_plot)
-        plot_menu.addSeparator()
-        plot_menu.addAction(icons.tool(icons.PLOT), "Open Data Plot").triggered.connect(
-            lambda: self._open_plot(""))
+        # filled when it first opens: the explorer never waits for, or
+        # depends on, Data Plot's modules
+        plot_menu = QMenu(self)
+        plot_menu.aboutToShow.connect(self._fill_plot_menu)
         self.plot_btn = row.add(W.menu_square(
             m, icons.tool(icons.PLOT),
             "Data Plot\nPlot the filtered records: choose a plot type (it opens in "
@@ -2166,6 +2165,22 @@ class ExplorerPanel(EditingMixin, BrowseMixin, QWidget):
         if self.layer is None or not self._has_result:
             return
         self.openPivotRequested.emit(self.layer, self.current_scope())
+
+    def _fill_plot_menu(self):
+        """The Data Plot button's menu: the plot types, then Open Data Plot."""
+        menu = self.plot_btn.menu()
+        if menu is None or menu.actions():
+            return
+        try:
+            from .plot_view import fill_type_menu
+        except Exception as exc:                 # noqa: BLE001  (the explorer goes on)
+            QgsMessageLog.logMessage(f"Data Plot could not be loaded:\n{exc}", LOG_TAG)
+            menu.addAction("Data Plot could not be loaded").setEnabled(False)
+            return
+        fill_type_menu(menu, self._open_plot)
+        menu.addSeparator()
+        menu.addAction(icons.tool(icons.PLOT), "Open Data Plot").triggered.connect(
+            lambda: self._open_plot(""))
 
     def _open_plot(self, ptype):
         """Data Plot on this layer, with the records of this table (and a

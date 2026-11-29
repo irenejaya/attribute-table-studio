@@ -99,7 +99,7 @@ class DataPlotTests(unittest.TestCase):
         self.assertEqual(texts[2], "Data Plot")
         panel = self.panel()
         self.assertIs(panel.layer, self.layer)
-        self.assertEqual(panel.window_title(), "Data Plot — Plot parcels")
+        self.assertEqual(panel.window_title(), "Data Plot")
         self.assertIs(self.plugin.open_data_plot(), panel)          # one main window
         # a new plot asks for its fields first, as ArcGIS Pro does
         panel.new_plot("scatter")
@@ -312,6 +312,55 @@ class DataPlotTests(unittest.TestCase):
         self.assertEqual(panel.model.shape, "cross")
         self.assertIn("marker:cross", [e[0] for e in panel.view._legend_entries()])
 
+    def test_02d_choosing_fields_rebuilds_the_card_safely(self):
+        """Choosing, adding, changing and removing Y fields lays the card out
+        again after the box's own signal (deleting a box while its signal
+        runs froze or crashed QGIS 3)."""
+        from qgis.PyQt.QtWidgets import QComboBox, QToolButton
+        panel = self.panel()
+
+        def combos(label):
+            out = []
+            for lbl in panel.props._labels:
+                try:
+                    if lbl.text() == label and lbl.isVisible():
+                        out.append(next(iter(lbl.parentWidget().findChildren(QComboBox))))
+                except (RuntimeError, StopIteration):
+                    continue
+            return out
+
+        def pick(box, name):
+            box.setCurrentIndex(next(k for k in range(box.count()) if name in box.itemText(k)))
+            H.settle(0.3)
+
+        def button(text):
+            return next(b for b in panel.props.widget().findChildren(QAbstractButton)
+                        if b.text().strip() == text)
+
+        panel.new_plot("scatter")                         # Y before X
+        H.settle(0.2)
+        pick(combos("Y-axis")[0], "SCORE_MIN")
+        pick(combos("X-axis")[0], "SCORE_MAX")
+        button("Add Y field").click()
+        H.settle(0.3)
+        self.assertEqual(len(combos("Y-axis")), 2)
+        pick(combos("Y-axis")[1], "SCORE_2Y")
+        self.assertEqual(P.scatter_fields(panel.current_plot()["data"]),
+                         ["SCORE_MIN", "SCORE_2Y"])
+        remove = [b for b in panel.props.widget().findChildren(QToolButton)
+                  if b.toolTip() == "Remove this field"]
+        remove[0].click()
+        H.settle(0.3)
+        self.assertEqual(P.scatter_fields(panel.current_plot()["data"]), ["SCORE_MIN"])
+        self.assertTrue(H.wait_for(lambda: ready(panel)))
+        panel.new_plot("line")                            # back to Choose a field…
+        H.settle(0.2)
+        pick(combos("Y-axis")[0], "SCORE_MAX")
+        combos("Y-axis")[0].setCurrentIndex(0)
+        H.settle(0.3)
+        self.assertEqual(panel.current_plot()["data"]["fields"], [])
+        self.assertEqual(len(combos("Y-axis")), 1)
+
     def test_03_line_by_month(self):
         panel = self.panel()
         self.make(panel, "line", x="SURVEY_DATE", agg="mean", fields=["SCORE_MAX"],
@@ -501,7 +550,8 @@ class DataPlotTests(unittest.TestCase):
         panel._write(plot)
         names = [p["name"] for p in panel.store.plots(self.layer.id())]
         text, _ok = QgsProject.instance().readEntry(DP.PROJECT_SCOPE, DP.PROJECT_PLOTS, "")
-        self.assertEqual([p["name"] for p in json.loads(text)[self.layer.id()]], names)
+        stored = json.loads(text)["plots"]                 # one list, each plot with its layer
+        self.assertEqual([p["name"] for p in stored if p["layer"] == self.layer.id()], names)
         folder = tempfile.mkdtemp(prefix="gts_plots_")
         path = os.path.join(folder, "plots.qgz")
         self.assertTrue(QgsProject.instance().write(path))
@@ -510,7 +560,7 @@ class DataPlotTests(unittest.TestCase):
         panel.store._data = None
         again = panel.store.plots(layer_id)
         self.assertEqual([p["name"] for p in again], names)
-        self.assertEqual(panel.store.get(layer_id, plot["id"])["general"]["title"],
+        self.assertEqual(panel.store.get(plot["id"])["general"]["title"],
                          "Surveys per week")
         # save to and load from a file
         file_path = os.path.join(folder, "plot.json")
@@ -525,6 +575,7 @@ class DataPlotTests(unittest.TestCase):
             saved = json.load(fh)
         self.assertIn(DP.FILE_TAG, saved)
         self.assertNotIn("id", saved["plot"])
+        self.assertNotIn("layer", saved["plot"])            # made again on any layer
         count = len(panel.store.plots(layer_id))
         panel.load_from_file(file_path)
         self.assertEqual(len(panel.store.plots(layer_id)), count + 1)
@@ -635,6 +686,66 @@ class DataPlotTests(unittest.TestCase):
             self.assertEqual(label.width(), panel.props._label_width)
             self.assertGreaterEqual(button.x(), label.x() + label.width())
 
+    def test_09d_plots_keep_their_layer(self):
+        """Every plot of the project in one list, each on its own layer, with
+        its own records; the layer is chosen per plot in Data."""
+        from qgis.core import QgsFeature, QgsVectorLayer
+        panel = self.panel()
+        self.make(panel, "bar", x="LAND_USE", fields=["SCORE_MAX"], agg="sum")
+        first = panel.plot_id
+        other = H.demo_layer(n=120, seed=8, name="Other parcels")
+        panel.new_plot("histogram", layer=other)
+        second = panel.plot_id
+        self.assertIs(panel.layer, other)
+        rows = {panel.plot_list.item(i).data(Qt.ItemDataRole.UserRole):
+                panel.plot_list.item(i).data(DP.LAYER_ROLE)
+                for i in range(panel.plot_list.count())}
+        self.assertEqual((rows[first], rows[second]), ("Plot parcels", "Other parcels"))
+        self.assertEqual(panel.window_title(), "Data Plot")
+        # records per plot
+        panel._fill_list(first)
+        self.assertIs(panel.layer, self.layer)
+        panel.set_scope("selected")
+        self.assertEqual(panel.current_plot()["scope"], "selected")
+        panel._fill_list(second)
+        self.assertEqual(panel.scope, "all")
+        panel._fill_list(first)
+        self.assertEqual(panel.scope, "selected")
+        self.assertIn("selected records", panel.scope_btn.toolTip())
+        panel.set_scope("all")
+        # the Layer row of Data moves the plot; fields of the same names stay
+        self.assertIs(panel.props.layer_combo.currentLayer(), self.layer)
+        scores = QgsVectorLayer("None?field=SCORE_MAX:double", "Scores only", "memory")
+        feats = []
+        for v in (1.5, 2.5, 4.0):
+            ft = QgsFeature(scores.fields())
+            ft["SCORE_MAX"] = v
+            feats.append(ft)
+        scores.dataProvider().addFeatures(feats)
+        QgsProject.instance().addMapLayer(scores)
+        combo = panel.props.layer_combo                  # as when you pick it
+        combo.setLayer(scores)
+        combo.activated.emit(combo.currentIndex())
+        self.assertTrue(H.wait_for(lambda: panel.layer is scores))
+        d = panel.current_plot()["data"]
+        self.assertIsNone(d["x"])                        # LAND_USE: not on that layer
+        self.assertEqual(d["fields"], ["SCORE_MAX"])
+        self.assertIn("LAND_USE", panel.status.message.fullText())
+        self.assertEqual(panel.plot_list.currentItem().data(DP.LAYER_ROLE), "Scores only")
+        # projects saved before kept a list per layer: read into the one list
+        store = panel.store
+        old = {self.layer.id(): [{"id": "old1", "type": "bar", "name": "Older plot",
+                                  "data": {}}]}
+        QgsProject.instance().writeEntry(DP.PROJECT_SCOPE, DP.PROJECT_PLOTS, json.dumps(old))
+        store._data = None
+        self.assertEqual([(p["name"], p["layer"]) for p in store.plots()],
+                         [("Older plot", self.layer.id())])
+        store._save()                                     # back to a list of every plot
+        store._data = None
+        QgsProject.instance().removeMapLayer(scores.id())
+        QgsProject.instance().removeMapLayer(other.id())
+        H.settle(0.3)
+
     def test_10_help_dock_and_layer_removal(self):
         panel = self.panel()
         panel.help_btn.click()
@@ -645,7 +756,7 @@ class DataPlotTests(unittest.TestCase):
         # Overview and one tab per plot type, each with its numbered picture
         from attribute_table_studio.ui.help_pages import PAGES
         tabs = PAGES["plot"]
-        self.assertEqual(len(tabs), 1 + len(P.TYPES))
+        self.assertEqual(len(tabs), 2 + len(P.TYPES))      # Overview, Edit plot, the types
         self.assertEqual(dlg.tabs.count(), len(tabs) + 1)
         self.assertEqual(dlg.tabs.tabText(len(tabs)), "More details")
         bar = dlg.tabs.tabBar()
@@ -664,19 +775,31 @@ class DataPlotTests(unittest.TestCase):
         panel.dock_btn.click()
         H.settle(0.3)
         self.assertFalse(host.is_docked)
+        # a plot of a layer that leaves the project stays in the list, marked;
+        # choosing a layer in Data brings it back
         other = H.demo_layer(n=50, seed=4, name="Short-lived parcels")
-        panel.set_layer(other)
-        H.settle(0.2)
+        panel.new_plot("bar", layer=other)
+        pid, other_id = panel.plot_id, other.id()
         self.assertIs(panel.layer, other)
         QgsProject.instance().removeMapLayer(other.id())
         H.settle(0.3)
         self.assertIsNone(panel.layer)
+        self.assertEqual(panel.plot_id, pid)
+        item = panel.plot_list.currentItem()
+        self.assertIn("not in the project", item.data(DP.LAYER_ROLE))
+        self.assertIn("not in the project", panel.view.message)
+        self.assertEqual(panel.current_plot()["layer"], other_id)   # not moved by itself
+        panel._change_layer(self.layer)
+        H.settle(0.3)
+        self.assertIs(panel.layer, self.layer)
+        self.assertEqual(panel.current_plot()["layer"], self.layer.id())
 
     def test_11_from_attribute_explorer(self):
         # the Data Plot button of Attribute Explorer's top bar, between
         # Visualize Statistics and Pivot Table: its menu lists the plot types
         exp = self.plugin.open_explorer(self.layer)
         self.assertTrue(H.wait_for(lambda: exp._has_result and not exp.runner.busy))
+        exp.plot_btn.menu().aboutToShow.emit()            # filled when it first opens
         items = [a for a in exp.plot_btn.menu().actions() if not a.isSeparator()]
         self.assertEqual([a.text().split("  (")[0] for a in items[:len(P.TYPES)]],
                          [label for _k, label in P.TYPES])
@@ -897,6 +1020,488 @@ class DataPlotTests(unittest.TestCase):
         self.click(view, inside.toPoint())
         self.assertEqual(len(self.layer.selectedFeatureIds()), int(data.records[k]))
         self.layer.removeSelection()
+
+
+    # ------------------------------------------------------------------
+    # Edit plot
+    # ------------------------------------------------------------------
+    def _click(self, view, x, y):
+        from qgis.PyQt.QtTest import QTest
+        QTest.mouseClick(view, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                         QPoint(int(x), int(y)))
+        H.settle(0.1)
+
+    def _drag(self, view, a, b):
+        from qgis.PyQt.QtTest import QTest
+        QTest.mousePress(view, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                         QPoint(int(a[0]), int(a[1])))
+        QTest.mouseMove(view, QPoint(int(b[0]), int(b[1])))
+        QTest.mouseRelease(view, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                           QPoint(int(b[0]), int(b[1])))
+        H.settle(0.1)
+
+    def test_19_edit_plot_mode_and_look(self):
+        """The top row: Plots | Edit plot, Save edits, Undo, Redo | Add, no
+        records line; Edit plot freezes the plot and its settings, picks
+        parts of the canvas and changes their look; undo, redo, save."""
+        from qgis.PyQt.QtWidgets import QDoubleSpinBox, QFrame, QSpinBox
+        panel = self.panel()
+        self.make(panel, "bar", x="LAND_USE", fields=["SCORE_MAX"], agg="sum")
+        self.assertFalse(hasattr(panel, "scope_label"))
+        x = lambda w: w.mapTo(panel, QPoint(0, 0)).x()
+        order = [panel.plots_btn, panel.edit_btn, panel.save_edits_btn, panel.undo_btn,
+                 panel.redo_btn, panel.add_btn, panel.scope_btn]
+        self.assertEqual(sorted(order, key=x), order)
+        seps = [w for w in panel.findChildren(QFrame) if w.objectName() == "gtsVSep"
+                and x(panel.plots_btn) < x(w) < x(panel.add_btn)]
+        self.assertEqual(len(seps), 2)                       # Plots | edit group | Add
+        self.assertTrue(x(seps[0]) < x(panel.edit_btn) and x(panel.redo_btn) < x(seps[1]))
+        for b in (panel.save_edits_btn, panel.undo_btn, panel.redo_btn, panel.add_btn):
+            self.assertFalse(b.isEnabled())
+        self.assertTrue(panel.edit_btn.isEnabled())
+        # on: frozen
+        panel.edit_btn.click()
+        self.assertTrue(panel._editing)
+        for w in (panel.plot_list, panel.new_btn, panel.scope_btn):
+            self.assertFalse(w.isEnabled())
+        self.assertTrue(panel.add_btn.isEnabled())
+        self.assertIsNone(panel.props.plot)                  # the usual settings: frozen
+        before = panel.model.sel_count
+        self.layer.selectByIds([f.id() for f in self.feats[:40]])
+        H.settle(0.5)
+        self.assertTrue(panel._stale)
+        self.assertEqual(panel.model.sel_count, before)      # the plot does not follow
+        # pick the horizontal grid lines; their width, colour
+        view = panel.view
+        y, a, b = view._geo["grid_h"][1]
+        self._click(view, (a + b) / 2, y)
+        self.assertEqual(view.selected["kind"], "grid_h")
+        width = panel.props.widget().findChildren(QDoubleSpinBox)[0]
+        width.setValue(3.0)
+        self.assertEqual(panel._edit_plot["canvas"]["style"]["grid_h"]["width"], 3.0)
+        self.assertNotIn("canvas", panel.current_plot())    # not saved yet
+        self.assertTrue(panel.undo_btn.isEnabled() and panel.save_edits_btn.isEnabled())
+        # a bar: transparency of that series, bar width of all
+        rect, _i, s = view._geo["items"][0]
+        self._click(view, rect.center().x(), rect.center().y())
+        self.assertEqual(view.selected["kind"], "series")
+        self.assertEqual(view.selected["what"], "bar")
+        spins = panel.props.widget().findChildren(QSpinBox)
+        spins[0].setValue(40)                                 # Transparency
+        spins[1].setValue(60)                                 # Bar width
+        style = panel._edit_plot["canvas"]["style"]
+        self.assertEqual(style[view.selected["key"]]["alpha"], 60)
+        self.assertEqual(style["bars"]["bar_width"], 60)
+        # the canvas
+        plot = view._geo["plot"]
+        self._click(view, plot.right() - 4, plot.top() + 4)
+        self.assertEqual(view.selected["kind"], "background")
+        # undo and redo (Ctrl+Z, Ctrl+Y in the plot)
+        from qgis.PyQt.QtTest import QTest
+        steps = panel._hist_i
+        self.assertGreaterEqual(steps, 3)
+        view.setFocus()
+        QTest.keyClick(view, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(panel._hist_i, steps - 1)
+        self.assertNotIn("bars", panel._edit_plot["canvas"]["style"])
+        QTest.keyClick(view, Qt.Key.Key_Y, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(panel._edit_plot["canvas"]["style"]["bars"]["bar_width"], 60)
+        # save, then leave: the plot keeps its look and follows its records again
+        panel.save_edits_btn.click()
+        self.assertEqual(panel.current_plot()["canvas"]["style"]["grid_h"]["width"], 3.0)
+        self.assertFalse(panel.save_edits_btn.isEnabled())
+        panel.edit_btn.click()
+        self.assertFalse(panel._editing)
+        self.assertTrue(H.wait_for(lambda: ready(panel) and panel.model.sel_count == 40))
+        self.assertIsNotNone(panel.props.plot)
+        self.layer.removeSelection()
+        # unsaved edits: Discard leaves the plot as it was, Cancel keeps editing
+        panel.edit_btn.click()
+        y, a, b = view._geo["grid_h"][1]
+        self._click(view, (a + b) / 2, y)
+        panel.props.widget().findChildren(QDoubleSpinBox)[0].setValue(5.0)
+        orig = QMessageBox.question
+        try:
+            QMessageBox.question = staticmethod(
+                lambda *a, **k: QMessageBox.StandardButton.Cancel)
+            self.assertFalse(panel.confirm_close())          # closing the window asks too
+            self.assertTrue(panel._editing)
+            QMessageBox.question = staticmethod(
+                lambda *a, **k: QMessageBox.StandardButton.Discard)
+            panel.edit_btn.click()
+        finally:
+            QMessageBox.question = orig
+        self.assertFalse(panel._editing)
+        self.assertEqual(panel.current_plot()["canvas"]["style"]["grid_h"]["width"], 3.0)
+
+    def test_20_edit_plot_objects_and_files(self):
+        """Text box, horizontal and vertical lines, arrow and picture: placed,
+        set in the card, moved, deleted; drawn in exports, kept in plot files."""
+        from qgis.PyQt.QtGui import QImage
+        from qgis.PyQt.QtTest import QTest
+        from qgis.PyQt.QtWidgets import QDoubleSpinBox, QFileDialog, QPlainTextEdit
+        panel = self.panel()
+        self.make(panel, "scatter", x="SCORE_MAX", y="SCORE_MIN")
+        panel.edit_btn.click()
+        view = panel.view
+        plot = view._geo["plot"]
+        at = lambda fx, fy: (plot.left() + plot.width() * fx, plot.top() + plot.height() * fy)
+        objects = lambda: panel._edit_plot["canvas"]["objects"]
+        # a text box where you click, its text from the card
+        panel.add_object("text")
+        self._click(view, *at(0.3, 0.2))
+        self.assertEqual([o["kind"] for o in objects()], ["text"])
+        text = objects()[0]
+        self.assertAlmostEqual(text["x"], 0.3, places=2)
+        self.assertEqual(view.selected["id"], text["id"])
+        panel.props.widget().findChildren(QPlainTextEdit)[0].setPlainText("Two groups")
+        self.assertEqual(text["text"], "Two groups")
+        self.assertIn("Transparency", [l.text() for l in panel.props._labels])
+        card = panel.props
+        self.assertLessEqual(card.widget().minimumSizeHint().width(),
+                             card.viewport().width())          # the card does not overflow
+        # moved by a drag, nudged by the arrow keys
+        r = view._geo["objects"][0][1]
+        self._drag(view, (r.center().x(), r.center().y()),
+                   (r.center().x() + plot.width() * 0.2, r.center().y()))
+        self.assertAlmostEqual(text["x"], 0.5, places=2)
+        x0 = text["x"]
+        view.setFocus()
+        QTest.keyClick(view, Qt.Key.Key_Left, Qt.KeyboardModifier.ShiftModifier)
+        self.assertAlmostEqual(text["x"], x0 - 10 / plot.width(), places=4)
+        # lines across the whole canvas, an arrow by a drag
+        panel.add_object("hline")
+        self._click(view, *at(0.5, 0.75))
+        panel.add_object("vline")
+        self._click(view, *at(0.8, 0.5))
+        panel.add_object("arrow")
+        self._drag(view, at(0.2, 0.5), at(0.6, 0.3))
+        kinds = [o["kind"] for o in objects()]
+        self.assertEqual(kinds, ["text", "hline", "vline", "arrow"])
+        hline, vline, arrow = objects()[1:]
+        self.assertAlmostEqual(hline["y"], 0.75, places=2)
+        self.assertAlmostEqual(vline["x"], 0.8, places=2)
+        self.assertAlmostEqual(arrow["x2"], 0.6, places=2)
+        # a picture from a file, kept inside the plot
+        folder = tempfile.mkdtemp(prefix="gts_pic_")
+        pic = os.path.join(folder, "mark.png")
+        img = QImage(40, 20, QImage.Format.Format_ARGB32)
+        img.fill(QColor("#3aa76d"))
+        img.save(pic)
+        orig = QFileDialog.getOpenFileName
+        QFileDialog.getOpenFileName = staticmethod(lambda *a, **k: (pic, ""))
+        try:
+            panel.add_object("picture")
+        finally:
+            QFileDialog.getOpenFileName = orig
+        self._click(view, *at(0.05, 0.05))
+        picture = objects()[-1]
+        self.assertEqual(picture["kind"], "picture")
+        self.assertAlmostEqual(picture["ratio"], 0.5)
+        self.assertTrue(picture["data"])
+        # the arrow's width from the card; Delete removes the vertical line
+        rect = next(r for oid, r in view._geo["objects"] if oid == vline["id"])
+        self._click(view, rect.center().x(), plot.top() + plot.height() * 0.9)
+        self.assertEqual(view.selected["id"], vline["id"])
+        view.setFocus()
+        QTest.keyClick(view, Qt.Key.Key_Delete)
+        self.assertNotIn(vline["id"], [o["id"] for o in objects()])
+        # objects stay inside the canvas
+        hline_obj = next(o for o in objects() if o["kind"] == "hline")
+        from attribute_table_studio.ui import plot_edit as PE
+        PE.move_object(hline_obj, 0, 5)
+        self.assertEqual(hline_obj["y"], 1.0)
+        panel.save_edits()
+        panel.edit_btn.click()
+        saved = panel.current_plot()["canvas"]["objects"]
+        self.assertEqual([o["kind"] for o in saved], ["text", "hline", "arrow", "picture"])
+        # exports draw them; plot files keep them
+        svg = os.path.join(folder, "plot.svg")
+        panel.export_image("svg", svg)
+        with open(svg, encoding="utf-8") as fh:
+            self.assertIn("Two groups", fh.read())
+        file_path = os.path.join(folder, "plot.json")
+        orig = QFileDialog.getSaveFileName
+        QFileDialog.getSaveFileName = staticmethod(lambda *a, **k: (file_path, ""))
+        try:
+            panel.save_to_file()
+        finally:
+            QFileDialog.getSaveFileName = orig
+        panel.load_from_file(file_path)
+        again = panel.current_plot()["canvas"]
+        self.assertEqual([o["kind"] for o in again["objects"]],
+                         ["text", "hline", "arrow", "picture"])
+        self.assertEqual(again["objects"][3]["data"], saved[3]["data"])
+
+    def test_21_every_control_used_as_a_person_would(self):
+        """Every box, tick, number box, text box and button of the settings
+        card, and of Edit plot's card for the canvas, a series, a line and
+        each object, for every plot type: no error, no freeze, the card
+        always there (the card is read again after each control, as one may
+        lay it out again)."""
+        import traceback
+        from qgis.PyQt.QtCore import QCoreApplication
+        from qgis.PyQt.QtTest import QTest
+        from qgis.PyQt.QtWidgets import (QAbstractSpinBox, QCheckBox, QComboBox, QLineEdit,
+                                         QPlainTextEdit, QWidget)
+        from qgis.gui import QgsColorButton, QgsMapLayerComboBox
+        errors = []
+        old_hook = sys.excepthook
+        sys.excepthook = lambda t, v, tb: errors.append(
+            "".join(traceback.format_exception(t, v, tb)))
+        setup = {"scatter": dict(x="SCORE_MAX", y="SCORE_MIN"),
+                 "line": dict(x="SURVEY_DATE", fields=["SCORE_MAX"], agg="mean"),
+                 "bar": dict(x="LAND_USE"), "combo": dict(x="SURVEY_DATE"),
+                 "pie": dict(category="LAND_USE"), "histogram": dict(x="SCORE_MAX"),
+                 "box": dict(fields=["SCORE_MAX"], split="LAND_USE"),
+                 "matrix": dict(fields=["SCORE_MAX", "SCORE_MIN", "SCORE_2Y"]),
+                 "qq": dict(x="SCORE_MAX"), "heat": dict(x="LAND_USE", y="SURVEY_DATE"),
+                 "calendar": dict(x="SURVEY_DATE"), "clock": dict(x="SURVEY_DATE")}
+        kinds = (QAbstractButton, QComboBox, QAbstractSpinBox, QLineEdit, QPlainTextEdit)
+
+        def pump():
+            for _ in range(3):
+                QCoreApplication.processEvents()
+
+        def alive(w):
+            try:
+                return w.isVisible() and w.isEnabled()
+            except RuntimeError:
+                return False
+
+        def act(w):
+            if isinstance(w, QgsMapLayerComboBox):
+                return
+            if isinstance(w, QgsColorButton):
+                w.setColor(QColor("#8844aa"))
+            elif isinstance(w, QComboBox):
+                for i in sorted({1 % max(w.count(), 1), w.count() - 1, 0}):
+                    if alive(w) and 0 <= i < w.count():
+                        w.setCurrentIndex(i)
+                        pump()
+            elif isinstance(w, QCheckBox):
+                w.click()
+                pump()
+                if alive(w):
+                    w.click()
+            elif isinstance(w, QAbstractSpinBox):
+                w.stepUp()
+                pump()
+                if alive(w):
+                    w.stepDown()
+            elif isinstance(w, QLineEdit):
+                if not isinstance(w.parent(), (QAbstractSpinBox, QComboBox)):
+                    w.setText("5")
+                    w.editingFinished.emit()
+            elif isinstance(w, QPlainTextEdit):
+                w.setPlainText("Every control")
+            elif isinstance(w, QAbstractButton):
+                if w.menu() is None and not w.text().strip().endswith("…"):
+                    w.click()
+            pump()
+
+        def sweep():
+            i = 0
+            while i < 400:
+                card = panel.props.widget()
+                self.assertIsNotNone(card)
+                found = [w for w in card.findChildren(QWidget) if isinstance(w, kinds)]
+                if i >= len(found):
+                    break
+                w = found[i]
+                i += 1
+                if alive(w):
+                    try:
+                        act(w)
+                    except RuntimeError:                  # laid out again meanwhile
+                        pass
+                    H.settle(0.02)
+            H.settle(0.1)
+            self.assertTrue(H.wait_for(lambda: ready(panel), 60))
+
+        def click(view, x, y):
+            QTest.mouseClick(view, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                             QPoint(int(x), int(y)))
+            H.settle(0.03)
+
+        panel = self.panel()
+        orig_question = QMessageBox.question
+        QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.StandardButton.Discard)
+        try:
+            for kind, _label in P.TYPES:
+                self.make(panel, kind, **setup[kind])
+                sweep()
+                panel.edit_btn.click()
+                H.settle(0.1)
+                view, geo = panel.view, panel.view._geo
+                plot = geo["plot"]
+                spots = [(plot.right() - 3, plot.top() + 3)]
+                spots += [((a + b) / 2, y) for y, a, b in geo.get("grid_h", [])[:1]]
+                spots += [(r.center().x(), r.center().y()) for r, _i, _s in geo["items"][:1]]
+                for path, _k, _l, _t in geo.get("lines", [])[:1]:
+                    pt = path.pointAtPercent(0.5)
+                    spots.append((pt.x(), pt.y()))
+                for x, y in spots:
+                    click(view, x, y)
+                    sweep()
+                for obj in ("text", "hline", "vline", "arrow"):
+                    panel.add_object(obj)
+                    click(view, plot.center().x(), plot.center().y())
+                    sweep()
+                for _u in range(panel._hist_i):
+                    panel.undo_edit()
+                panel.edit_btn.click()                    # unsaved: Discard
+                self.assertFalse(panel._editing)
+                self.assertTrue(H.wait_for(lambda: ready(panel), 60))
+        finally:
+            QMessageBox.question = orig_question
+            sys.excepthook = old_hook
+        self.assertEqual(errors, [], "\n".join(errors[:3]))
+
+    def test_22_legend_places_and_box_transparency(self):
+        """The legend goes where Appearance says (inside a top or the bottom
+        right corner, right of, above or under the plot); its box can be
+        see-through; Add to plot names the edit group's Add button."""
+        from qgis.PyQt.QtCore import QRectF
+        from qgis.PyQt.QtGui import QFontMetrics, QImage, QPainter
+        from qgis.PyQt.QtWidgets import QComboBox, QSpinBox
+        panel = self.panel()
+        self.assertEqual(panel.add_btn.text().strip(), "Add to plot")
+        self.make(panel, "scatter", x="SCORE_MAX", y="SCORE_MIN",
+                  fields=["SCORE_MIN", "SCORE_2Y"])
+
+        def card_widget(kind, label):
+            for w in panel.props.findChildren(kind):
+                if w.isVisibleTo(panel.props) and label(w):
+                    return w
+            return None
+
+        legend = card_widget(QComboBox, lambda w: any(
+            w.itemData(i) == "top_right" for i in range(w.count())))
+        self.assertIsNotNone(legend)
+        self.assertEqual([legend.itemData(i) for i in range(legend.count())],
+                         ["auto", "top_right", "top_left", "bottom_right", "right", "top",
+                          "bottom", "off"])
+        see = card_widget(QSpinBox, lambda w: w.suffix() == " %"
+                          and w.parentWidget().toolTip().startswith("The legend box"))
+        self.assertIsNotNone(see)
+
+        def place(key):
+            legend = card_widget(QComboBox, lambda w: any(
+                w.itemData(i) == "top_right" for i in range(w.count())))
+            legend.setCurrentIndex(legend.findData(key))
+            H.settle(0.3)
+            panel.view.repaint()
+            if panel.view._legend_job is None:
+                return None
+            box, _entries, flow = panel.view._legend_job
+            return box, flow, panel.view._geo["plot"]
+
+        box, flow, plot = place("top_right")
+        self.assertFalse(flow)
+        self.assertAlmostEqual(box.right(), plot.right() - 8, delta=1)
+        self.assertAlmostEqual(box.top(), plot.top() + 6, delta=1)
+        box, _f, plot = place("top_left")
+        self.assertAlmostEqual(box.left(), plot.left() + 8, delta=1)
+        self.assertAlmostEqual(box.top(), plot.top() + 6, delta=1)
+        box, _f, plot = place("bottom_right")
+        self.assertAlmostEqual(box.right(), plot.right() - 8, delta=1)
+        self.assertAlmostEqual(box.bottom(), plot.bottom() - 6, delta=1)
+        box, _f, plot = place("right")
+        self.assertGreater(box.left(), plot.right())
+        box, flow, plot = place("top")
+        self.assertTrue(flow)
+        self.assertLess(box.bottom(), plot.top())
+        box, flow, plot = place("bottom")
+        self.assertTrue(flow)
+        self.assertGreater(box.top(), plot.bottom())
+        self.assertEqual(panel.current_plot()["general"]["legend_pos"], "bottom")
+        # no box above or under the plot, nor hidden: nothing to see through
+        see = card_widget(QSpinBox, lambda w: w.parentWidget().toolTip().startswith(
+            "The legend box"))
+        self.assertFalse(see.isEnabled())
+        self.assertIsNone(place("off"))
+        see = card_widget(QSpinBox, lambda w: w.parentWidget().toolTip().startswith(
+            "The legend box"))
+        self.assertFalse(see.isEnabled())
+        self.assertFalse(panel.current_plot()["general"]["legend"])
+        place("top_left")
+        see = card_widget(QSpinBox, lambda w: w.parentWidget().toolTip().startswith(
+            "The legend box"))
+        self.assertTrue(see.isEnabled())
+        see.setValue(60)
+        H.settle(0.3)
+        self.assertEqual(panel.current_plot()["general"]["legend_transparency"], 60)
+        self.assertEqual(panel.store.get(panel.plot_id)["general"]["legend_transparency"], 60)
+
+        # the box lets what is under it show through; its entries stay solid
+        view = panel.view
+        entries = view._legend_entries()
+        fm = QFontMetrics(view.font())
+        base = QColor(view.theme.base)
+
+        def box_pixel(transparency):
+            view.model.plot["general"]["legend_transparency"] = transparency
+            img = QImage(400, 300, QImage.Format.Format_ARGB32)
+            img.fill(QColor(255, 0, 0))
+            p = QPainter(img)
+            box = QRectF(10.5, 10.5, 200, 0)
+            view._paint_legend(p, box, entries, fm, False)
+            p.end()
+            return img.pixelColor(int(box.center().x()), int(box.top() + 2))
+
+        solid = box_pixel(0)
+        self.assertEqual((solid.red(), solid.green(), solid.blue()),
+                         (base.red(), base.green(), base.blue()))
+        half = box_pixel(60)
+        self.assertAlmostEqual(half.green(), round(base.green() * 0.4), delta=3)
+        self.assertAlmostEqual(half.red(), round(base.red() * 0.4 + 255 * 0.6), delta=3)
+        clear = box_pixel(100)
+        self.assertEqual((clear.red(), clear.green(), clear.blue()), (255, 0, 0))
+        view.model.plot["general"]["legend_transparency"] = 60
+        # plot files keep it
+        from qgis.PyQt.QtWidgets import QFileDialog
+        path = os.path.join(tempfile.mkdtemp(), "legend.json")
+        orig = QFileDialog.getSaveFileName
+        QFileDialog.getSaveFileName = staticmethod(lambda *a, **k: (path, ""))
+        try:
+            panel.save_to_file()
+        finally:
+            QFileDialog.getSaveFileName = orig
+        with open(path, encoding="utf-8") as fh:
+            saved = json.load(fh)
+        self.assertEqual(saved["plot"]["general"]["legend_transparency"], 60)
+        # an older plot without the setting draws a solid box
+        self.assertEqual(DP.legend_transparency({}), 0)
+        self.assertEqual(DP.legend_transparency({"legend_transparency": "x"}), 0)
+        self.assertEqual(DP.legend_transparency({"legend_transparency": 250}), 100)
+
+    def test_23_project_closed_without_saving(self):
+        """A plot is kept in the project: making one marks the project as
+        changed (QGIS asks to save it), and closing the project without
+        saving takes its plots away, without an error even though the
+        layer last made active is gone."""
+        import traceback
+        errors = []
+        old_hook = sys.excepthook
+        sys.excepthook = lambda t, v, tb: errors.append(
+            "".join(traceback.format_exception(t, v, tb)))
+        try:
+            panel = self.panel()
+            project = QgsProject.instance()
+            project.setDirty(False)
+            panel.new_plot("histogram")
+            H.settle(0.2)
+            self.assertTrue(project.isDirty())
+            self.assertGreater(len(panel.store.plots()), 0)
+            project.clear()                      # closed without saving
+            H.settle(0.5)
+            self.assertEqual(panel.store.plots(), [])
+            self.assertEqual(panel.plot_list.count(), 0)
+            self.assertIsNone(panel.layer)
+        finally:
+            sys.excepthook = old_hook
+        self.assertEqual(errors, [], "\n".join(errors[:3]))
 
 
 if __name__ == "__main__":

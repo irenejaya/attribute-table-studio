@@ -529,30 +529,80 @@ PLOT_HELP = """
 <p>Plots made from a layer's records, with the options ArcGIS Pro gives its
 charts. Open it from the <b>Data Plot</b> button of the Attribute Table
 Studio toolbar, the plugin menu or the <b>Data Plot</b> button of Attribute
-Explorer's top bar (its menu lists the plot types; the plot opens with the
-Explorer's filtered records). Data Plot is separate from Visualize
+Explorer's top bar (its menu lists the plot types; a new plot of that layer
+opens with the Explorer's filtered records). Data Plot is separate from Visualize
 Statistics (one column of an Attribute Explorer) and from the Pivot Table
 chart.</p>
 <h4>The window</h4>
 <ul>
-<li><b>Layer</b>: any vector layer, with or without geometry.</li>
-<li><b>Records</b> (<b>Change scope</b>): All records, the Attribute Explorer's filtered records
+<li><b>Plots</b> (the list on the left) holds every plot of the project.
+Each plot is made from a layer of its own, shown dimmed after its name;
+plots of different layers sit in the same list. Click a plot to show it;
+rename it (double-click), duplicate, delete or move it with the buttons
+above the list. <b>Open in new window</b> shows a plot in a second window,
+beside the first.</li>
+<li><b>Layer</b> (the first row of Data in the settings card): the layer
+the plot is made from, any vector layer with or without geometry. Choosing
+another keeps the fields that have the same names there; the others go
+back to <i>Choose a field…</i>.</li>
+<li><b>New plot</b> makes a plot on the layer of the plot shown (the active
+layer when the list is empty); change its layer under Data.</li>
+<li><b>Change scope</b>: All records, the Attribute Explorer's filtered records
 (open the layer in Attribute Explorer first), Selected records or the
-Visible map extent. The plot follows them: a new filter, selection, map
-extent or edit draws it again. Big layers are read in the background
-(progress and Cancel in the status bar).</li>
-<li><b>New plot</b> adds a plot to the layer's list on the left. Click a
-plot to show it; rename it (double-click), duplicate, delete or move it
-with the buttons above the list. <b>Open in new window</b> shows a plot in
-a second window, beside the first.</li>
+Visible map extent, kept with each plot. The plot follows them: a new
+filter, selection, map extent or edit draws it again. Big layers are read
+in the background (progress and Cancel in the status bar).</li>
+<li>When a plot's layer is removed from the project, the plot stays in the
+list, greyed, until you delete it or choose another layer for it under
+Data.</li>
 <li><b>Plots</b> (top left) hides the list of plots, so the plot takes its
 width; click it again to show the list. Every window opens with the list
 shown.</li>
-<li>The plots of every layer are saved in the QGIS project and come back
-when it opens. <b>Save plot to file</b> and <b>Load plot from file</b>
-move a plot to another project or layer with the same field names.</li>
+<li>The plots are saved in the QGIS project and come back when it opens.
+<b>Save plot to file</b> and <b>Load plot from file</b> move a plot to
+another project or layer: it is made again on the layer of the plot shown,
+and its layer can then be changed under Data.</li>
 <li><b>Export</b>: PNG or SVG image, copy the image, or the plotted values
 as CSV.</li>
+<li>The top row: <b>Plots</b>, then the <b>Edit plot</b> group (Edit plot,
+Save edits, Undo, Redo), then <b>Add to plot</b>; at the right <b>Change scope</b>
+(its tooltip and its menu show the records of the plot shown), Clear
+selection, Export, Help and Dock.</li>
+</ul>
+<h4>Edit plot</h4>
+<p><b>Edit plot</b> changes the look of what is inside the plot and puts
+text, lines, arrows and pictures on it. While it is on, the plot and its
+settings are frozen: the list, New plot, Change scope and the usual card
+wait, and the plot follows its records again when you turn it off.</p>
+<ul>
+<li>Click a part of the plot to change its look in the card: the canvas
+(its colour and transparency), the horizontal or vertical grid lines
+(colour, width, dash; Grid lines in Appearance still shows or hides them), a
+series (a line's width, dash and point markers; bars' outline, transparency
+and width; points' size, transparency and outline), pie slices, trend,
+reference, mean, median, standard deviation and normal lines, guides.
+Titles, axes, the legend, colours and point shapes are set outside Edit
+plot.</li>
+<li><b>Add to plot</b>: a <b>Text box</b> (click where it goes; its text, font,
+size, colour, bold, italic, underline and alignment, its fill and
+transparency, border, dash, rounded corners and padding), a
+<b>Horizontal line</b> or <b>Vertical line</b> across the whole plot (click
+where it goes; colour, width, dash, transparency), an <b>Arrow</b> (drag
+from where it starts to where it points; head at the end, the start or
+both) or a <b>Picture</b> (from a PNG, JPG or SVG file, kept inside the
+plot).</li>
+<li>Objects stay inside the plot and keep their place when the window or
+the axes change; they are drawn above the data and below the legend. Drag an
+object to move it; its handles set a text box's width, a picture's size and
+an arrow's ends. Delete removes the object selected, the arrow keys nudge it
+(Shift: 10 px); right-click for Duplicate, Bring to Front, Send to Back and
+Delete.</li>
+<li><b>Save edits</b> keeps the changes; <b>Undo</b> and <b>Redo</b>
+(Ctrl+Z, Ctrl+Y in the plot) step through them. Leaving Edit plot or closing
+the window with unsaved changes asks Save, Discard or Cancel.</li>
+<li>Exports and plot files carry the look and the objects: a plot file is
+the style to reuse, made again on any layer by <b>Load plot from
+file</b>.</li>
 </ul>
 <h4>Selecting</h4>
 <p>Click a point, bar or line point to select its records on the layer
@@ -573,7 +623,13 @@ cannot be shown on a log axis); <b>Guides</b> horizontal or vertical lines
 at a value, or ranges with a second value, with an optional label;
 <b>Summary</b> the numbers of the plot (records, left out, R² and so on);
 <b>Appearance</b> the title, axis titles, a description under the plot, the
-series colours, the legend, grid and axis lines. Labels are kept short so
+series colours, the legend, grid and axis lines. The <b>Legend</b> goes
+inside the plot at its top right, top left or bottom right corner, right of,
+above or under the plot, or is hidden; <b>Automatic</b> puts a legend of
+colours (bars, slices, series) right of the plot, and one of lines and
+points inside it, in the top corner that hides the least of them.
+<b>Transparency</b> lets the plot show through the legend's box (a legend
+above or under the plot has no box). Labels are kept short so
 the boxes line up (<b>Aggregate</b> for Aggregation, <b>Transform</b> for
 Transformation); hover a label for its full name.</p>
 <h4>Scatter Plot</h4>

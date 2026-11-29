@@ -205,6 +205,13 @@ def read(spec, job, field_idx, kind, name, split_idx=None, split_name=None,
     :class:`Column`; runs inside a background job.  Split by is a field
     (*split_idx*) or a QGIS expression (*split_expr*, evaluated for every
     record; an evaluation error counts as NULL)."""
+    from .read_lane import reading
+
+    with reading(job):                       # one big read at a time (see scan)
+        return _read(spec, job, field_idx, kind, name, split_idx, split_name, split_expr)
+
+
+def _read(spec, job, field_idx, kind, name, split_idx, split_name, split_expr):
     from .scan import stream
 
     col = Column(kind, name)
