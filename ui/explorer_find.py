@@ -89,12 +89,15 @@ class _InputBox(QFrame):
 
 
 class FindBar(QFrame):
-    """The Find and Replace card of an ExplorerPanel (child of its table)."""
+    """The Find and Replace card of an ExplorerPanel (child of its table;
+    over the Transposed View while that shows, still searching the table,
+    whose current cell that view follows)."""
 
     def __init__(self, panel):
         super().__init__(panel.view)
         self.panel = panel
         self.view = panel.view
+        self.host = panel.view                   # the view the card floats over
         self.model = panel.model
         self.setObjectName("gtsFindBar")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -258,7 +261,7 @@ class FindBar(QFrame):
         if not self.isVisible():
             return
         self.adjustSize()
-        vp = self.view.viewport().geometry()
+        vp = self.host.viewport().geometry()
         self.move(max(vp.left() + 4, vp.right() - self.width() - 14), vp.top() + 8)
         self.raise_()
 
@@ -289,7 +292,10 @@ class FindBar(QFrame):
         self.hide()
         self._set_hits(None)
         self._set_button(False)
-        self.view.setFocus()
+        if self.panel.is_transposed_view():
+            self.panel._transposed.setFocus()
+        else:
+            self.view.setFocus()
 
     def toggle(self):
         if self.isVisible():
@@ -391,6 +397,9 @@ class FindBar(QFrame):
             self.col_pos = {c: k for k, c in enumerate(self.cols)}
             self.model.highlight = self._level
         self.view.viewport().update()
+        transposed = getattr(self.panel, "_transposed", None)
+        if transposed is not None:
+            transposed.refresh()
         self.update_buttons()
 
     def rows_changed(self):
@@ -589,9 +598,22 @@ class FindBar(QFrame):
     # ------------------------------------------------------------------
     # keys and placement
     # ------------------------------------------------------------------
+    def set_host(self, view):
+        """Float over *view* (the table, or the Transposed View)."""
+        if view is self.host:
+            return
+        shown = self.isVisible()
+        self.host = view
+        self.setParent(view)
+        view.installEventFilter(self)
+        view.viewport().installEventFilter(self)
+        if shown:
+            self.show()
+            self.place()
+
     def eventFilter(self, obj, event):
         kind = event.type()
-        if kind == QEvent.Type.Resize and obj in (self.view, self.view.viewport()):
+        if kind == QEvent.Type.Resize and obj in (self.host, self.host.viewport()):
             self.place()
             return False
         if kind != QEvent.Type.KeyPress or obj not in (self.find_box.edit,

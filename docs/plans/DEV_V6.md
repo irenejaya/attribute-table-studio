@@ -5,7 +5,7 @@ Form View: the table turned on its side. The fields run down the left and
 each record is a column, with its number and tick box at the top, so
 several records can be read side by side, as in Form View but together.
 
-Status: **decided**; round 1 builds it (version 1.5).
+Status: **round 1 built** (version 1.5); see *Round 1 built* at the end.
 
 ## Decisions
 
@@ -131,3 +131,43 @@ views to three.
 2. Treated the same as Table View, editing included; the summary statistics
    can stay out; filters from the table's columns apply here.
 3. Version 1.5.
+
+## Round 1 built
+
+As decided, with these choices:
+
+- **A module of its own** (`ui/explorer_transposed.py`), made the first
+  time the view is chosen, so nothing runs for those who never use it. Its
+  model turns each (field, record) cell into the table's (record, field)
+  cell; its view is Table View's class with the table's cell painter and
+  editors, the table's tick box and number turned to run across the top, and
+  the field names in the table's column-name look.
+- **In step with the table**: the view keeps the table's current cell and
+  first record, so Copy, Find, editing, Go to field and the table's placing
+  of records after a filter, sort or edit work here through the table's own
+  code. Leaving the view is leaving the table at that cell.
+- **Filter boxes beside the names**: the table's filter boxes (the same
+  kind, operators and value lists); a filter typed here goes into the
+  table's box and filters from there, and the boxes here show the table's
+  after every filter, Clear filters or layout change.
+- **The fields follow the table's columns**: hidden columns are hidden
+  here, moved columns move here; a click on a name selects the field, a
+  double-click sorts by it, right-click gives the table's field menu without
+  the column-only commands (widths, freezing).
+- **Find** floats over the view that shows.
+- **A layer change** goes back to Table View, as Form View does.
+- **Changes to existing code**: the View menu's switch (three views; Form
+  View and Table View go through the same code as before), the field menu
+  shared with the table, Find's card placement, and a repaint call where the
+  table repaints for the selection, selected columns and edit marks.
+- **Tests**: `tests/qgis/test_transposed_qgis.py` (9 tests) on QGIS 4.4 and
+  3.44; every other suite passes unchanged on both. The test harness now
+  starts every run with fresh QGIS settings: a setting saved by an earlier
+  run (the statistics strip switched off) had made Explorer tests wait for
+  statistics that never came.
+
+Measured on 10,000,000 records (QGIS 4.4 / 3.44): switching 0.09 / 0.21 s,
+the last record 0.06 s, 40 jumps across 0.77 / 0.99 s, a filter typed in
+its box 2.0 / 2.3 s, a sort 0.23 / 0.26 s; QGIS never paused for more than
+98 / 149 ms (the longest while the cleared filter reads every record, as in
+the table).

@@ -222,6 +222,12 @@ if THEME == "dark":
     ex.set_form_view(False)
     H.settle(0.3)
 
+    ex.set_view("transposed")
+    H.settle(0.6)
+    save(win, "transposed_view")
+    ex.set_view("table")
+    H.settle(0.3)
+
     # find and replace (Ctrl+H) while editing
     bar = ex.find_bar
     bar.open(replace=True)

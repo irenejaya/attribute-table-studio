@@ -6,13 +6,13 @@ supportsQt6=True
 
 description=Explore, summarise, plot and compare vector attribute tables: Attribute Explorer, Pivot Table, Data Plot, and Geometry and Table Compare in one toolbar.
 about=Attribute Table Studio is an advanced version of QGIS Attribute Table and can do more. This tool consist of four tools to one QGIS toolbar.
-    <b>Attribute Explorer</b> - a fast attribute table with exact column statistics attached above every column (missing and distinct counts, top categories, histograms, date ranges), an always-visible typed filter under every heading, an editing mode sharing the layer's edit session (QGIS cell editors and forms, constraints, field calculator, quick update, multi edit, add / delete / clipboard, new and virtual fields), table and form views, scopes, expression filters, map selection sync, column layouts saved per layer, and CSV / Excel export with the scope recorded.
+    <b>Attribute Explorer</b> - a fast attribute table with exact column statistics attached above every column (missing and distinct counts, top categories, histograms, date ranges), an always-visible typed filter under every heading, an editing mode sharing the layer's edit session (QGIS cell editors and forms, constraints, field calculator, quick update, multi edit, add / delete / clipboard, new and virtual fields), table, form and transposed views, scopes, expression filters, map selection sync, column layouts saved per layer, and CSV / Excel export with the scope recorded.
     <b>Pivot Table</b> - grouped summaries and cross tabs with multiple measures (count, count distinct, sum, mean, median, min, max, standard deviation), correct totals calculated from records, an explicit input scope (all, Explorer filtered or selected records) with stale detection, drill-through to the contributing records, saved layouts, and CSV / Excel / GeoPackage export.
     <b>Data Plot</b> - plots of a layer's records with the twelve chart types of ArcGIS Pro (bar, line, combo, pie, histogram, box plot, scatter plot, scatter plot matrix, QQ plot, data clock, calendar heat chart, matrix heat chart) and their options: time binning, split by, trend lines, statistics and guides on the chart, class breaks and colour ramps; live records (all, Explorer filtered, selected or the map extent), selection both ways, plots saved per layer in the project, and PNG / SVG / CSV export.
     <b>Geometry and Table Compare</b> - visual OLD -> NEW comparison of two dataset versions: added, deleted, modified and unchanged features, field-level old -> new values, exact geometry comparison with review points for multipart features, validation, accept / reject review and Excel / CSV export.
     Every tool opens in its own window and can be docked into QGIS like the native attribute table; the look follows the QGIS light or dark theme.
 
-version=1.4
+version=1.5
 author=Irene Jaya
 email=irenejaya1@gmail.com
 
@@ -31,6 +31,10 @@ hasProcessingProvider=no
 server=False
 
 changelog=
+    1.5 - Transposed View in Attribute Explorer
+        * New: Attribute Explorer - Transposed View (View > Transposed View): the table turned on its side to read records side by side; the fields run down the left, each with its filter box, and each record is a column with its tick box and number at the top
+        * Transposed View - the table's records and look, and what the table does: filters (a filter set in either view is set in both), sort (double-click a field name), field selection, record selection both ways, editing with the field's own editor and the same edit session and checks, Copy, menus, Find and Go to field; the summary statistics stay in Table View
+        * Transposed View - reads only the records on screen: on 10 million records it opens in 0.1 to 0.2 s and jumps to the last record in 0.06 s; more records than it can draw side by side (about 33 million) asks for a filter instead
     1.4 - Data Plot, a fourth tool with the twelve plot types of ArcGIS Pro, a Data Plot button in Attribute Explorer, and settings cards with their boxes lined up
         * New: Data Plot - plots of a layer's records: Bar Chart, Line Chart, Combo Chart, Pie Chart, Histogram, Box Plot, Scatter Plot, Scatter Plot Matrix, QQ Plot, Data Clock, Calendar Heat Chart and Matrix Heat Chart, each with the options ArcGIS Pro gives it; an X-axis and a Y-axis box wherever the type has both; one list of every plot of the project, each made from a layer of its own (chosen in Data, kept with its own records; a plot whose layer leaves the project stays, greyed, until it is deleted or given another layer), saved in the QGIS project (new, rename, duplicate, delete, move, open in a new window, save to and load from a file); settings in one card (Data, Time binning, Statistics on the chart, Axes, Guides, Summary, Appearance)
         * New: Data Plot - live records: all records, the Attribute Explorer's filtered records, selected records or the visible map extent; a new filter, selection, extent or edit draws the plot again; big layers are read in the background with progress and Cancel, keeping only the fields the plot uses

@@ -276,6 +276,8 @@ class EditingMixin:
                      for fid, vals in buf.changedAttributeValues().items()}
             self.model.set_dirty(dirty, set(buf.addedFeatures().keys()))
         self.view.viewport().update()
+        if getattr(self, "_transposed", None) is not None:
+            self._transposed.refresh()
 
     def flush_editors(self, commit=True):
         """Close the active cell editor / write the form before saving,

@@ -168,7 +168,7 @@ by the records shown in the table when that is different: **9,434 (484)**.
   Table, and *Data Plot ▾* (a plot type, or *Open Data Plot*) to Data Plot.
 - Menus are written the way QGIS writes them (Title Case; "…" when the entry
   opens a dialog).
-- **View ▾** (before *Select ▾*): *Table View* or *Form View*; the scopes with
+- **View ▾** (before *Select ▾*): *Table View*, *Form View* or *Transposed View*; the scopes with
   the names and icons of the QGIS attribute table (*Show All Features*, *Show
   Selected Features*, *Show Features Visible on Map*, *Show Features with
   Failing Constraints*, *Show Edited and New Features*); *Advanced Filter
@@ -311,6 +311,16 @@ Form view (*View ▾ › Form View*) shows the layer's configured form next to a
 record list labelled with the layer's display expression:
 
 ![Form view](docs/screenshots/dark_form_view.png)
+
+Transposed View (*View ▾ › Transposed View*) turns the table on its side to
+read records side by side: the fields run down the left, each with its filter
+box, and each record is a column with its tick box and number at the top. It
+shows the table's records and does what the table does (filters set in either
+view, sort, selection, editing, copying, menus, Find, Go to field); the summary
+statistics stay in Table View. It reads only the records on screen, so it
+opens at once on 10 million records.
+
+![Transposed View](docs/screenshots/dark_transposed_view.png)
 
 Statistics are exact and calculated in background tasks (visible columns
 first, cancellable). Large layers show their records immediately and fill in
@@ -524,6 +534,7 @@ ui/
   explorer_browse.py   View / Select menus, scopes, expression filters
   explorer_ops.py, explorer_dialogs.py, explorer_form.py
                        calculator, field and form dialogs, form view
+  explorer_transposed.py  Transposed View (Table View's parts, turned)
   pivot_table.py       Pivot Table window; pivot_chart.py its chart window
   data_plot.py         Data Plot window, plot list, settings card; plot_view.py draws
   geotable_compare.py

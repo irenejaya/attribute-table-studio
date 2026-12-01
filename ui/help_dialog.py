@@ -104,9 +104,18 @@ selected features are outside the current view. Menu entries that open a
 dialog end with "…".</p>
 <h4>View</h4>
 <ul>
-<li><b>View ▾</b> switches between <b>Table View</b> and <b>Form View</b>
+<li><b>View ▾</b> switches between <b>Table View</b>, <b>Form View</b>
 (the layer's configured form with a record list; edits in the form are
-written when you move to another record or back to the table).</li>
+written when you move to another record or back to the table) and
+<b>Transposed View</b> (the table turned on its side: the fields run down
+the left, each with its filter box, and each record is a column with its
+tick box and number at the top, to read records side by side). The
+Transposed View shows the table's records and does what the table does:
+its filters (set in either view), sort, selection, editing, copying, menus,
+Find and Go to field; a click on a field name selects the field, a
+double-click sorts by it. The summary statistics stay in Table View. A
+layer with more records than it can draw side by side (about 33 million)
+asks for a filter instead.</li>
 <li>Scope, named as in the QGIS attribute table: <i>Show All Features</i>,
 <i>Show Selected Features</i> (same as <b>Selected only</b>), <i>Show
 Features Visible on Map</i> (follows the map extent), <i>Show Features with

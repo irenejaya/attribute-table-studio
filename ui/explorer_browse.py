@@ -25,7 +25,7 @@ Changing filters never changes the feature selection.
 from qgis.PyQt.QtCore import Qt
 from qgis.PyQt.QtWidgets import QInputDialog, QMenu
 from qgis.core import (
-    QgsCoordinateTransform, QgsFeatureRequest, QgsProject, QgsVectorLayer,
+    QgsCoordinateTransform, QgsFeatureRequest, QgsMessageLog, QgsProject, QgsVectorLayer,
 )
 from qgis.gui import QgsExpressionSelectionDialog
 
@@ -93,13 +93,21 @@ class BrowseMixin:
         menu = self.view_menu
         menu.clear()
         group = QActionGroup(menu)
-        for key, text, icon in (("table", "Table View", icons.TABLE),
-                                ("form", "Form View", icons.FORM_VIEW)):
-            act = menu.addAction(icons.native(icon), text)
+        views = [("table", "Table View", icons.native(icons.TABLE)),
+                 ("form", "Form View", icons.native(icons.FORM_VIEW))]
+        try:
+            from .explorer_transposed import transposed_icon
+            views.append(("transposed", "Transposed View", transposed_icon()))
+        except Exception as exc:  # noqa: BLE001  (the other views go on)
+            QgsMessageLog.logMessage(f"Transposed View could not be loaded:\n{exc}",
+                                     "Attribute Table Studio")
+        mode = self.view_mode()
+        for key, text, icon in views:
+            act = menu.addAction(icon, text)
             act.setCheckable(True)
-            act.setChecked(self.is_form_view() == (key == "form"))
+            act.setChecked(mode == key)
             group.addAction(act)
-            act.triggered.connect(lambda _c=False, k=key: self.set_form_view(k == "form"))
+            act.triggered.connect(lambda _c=False, k=key: self.set_view(k))
         menu.addSeparator()
         menu.addSection("Scope")
         scopes = QActionGroup(menu)
@@ -396,9 +404,50 @@ class BrowseMixin:
     def is_form_view(self):
         return hasattr(self, "pages") and self.pages.currentIndex() == 1
 
+    def is_transposed_view(self):
+        return hasattr(self, "pages") and self.pages.currentIndex() == 2
+
+    def view_mode(self):
+        """"table", "form" or "transposed"."""
+        if self.is_form_view():
+            return "form"
+        return "transposed" if self.is_transposed_view() else "table"
+
     def set_form_view(self, form):
-        if form == self.is_form_view():
+        """Form View (True) or Table View (False)."""
+        self.set_view("form" if form else "table")
+
+    def set_view(self, mode):
+        """Table View, Form View or Transposed View (*mode* "table", "form"
+        or "transposed").  The Transposed View keeps the table's current
+        cell and first record, so leaving it is leaving the table."""
+        current = self.view_mode()
+        if mode == current or self.layer is None and mode == "transposed":
             return
+        if current == "transposed":
+            self._transposed.commit_editor()
+            self.find_bar.set_host(self.view)
+            if mode == "table":
+                self.pages.setCurrentIndex(0)
+                W.set_button_text(self.view_btn, "View")
+                self.view.setFocus()
+                return
+        if mode == "transposed":
+            if current == "form":
+                self._set_form_or_table(False)    # the form's record, framed in the table
+            else:
+                self.view.commit_editor()
+            view = self._transposed_view()
+            self.pages.setCurrentIndex(2)
+            self.find_bar.set_host(view)
+            W.set_button_text(self.view_btn, "View: Transposed")
+            view.follow_columns()
+            view.follow_table()
+            view.setFocus()
+            return
+        self._set_form_or_table(mode == "form")
+
+    def _set_form_or_table(self, form):
         if form:
             self.view.commit_editor()
             idx = self.view.currentIndex()
@@ -431,6 +480,11 @@ class BrowseMixin:
         logical = header.logicalIndexAt(pos.x())
         if logical < 0:
             return
+        self._field_menu(logical, header.mapToGlobal(pos))
+
+    def _field_menu(self, logical, global_pos, columns=True):
+        """A field's menu: a column name's in the table, a field name's in
+        the Transposed View (*columns* False: no column widths or freezing)."""
         # the column is selected too (one already in the selection keeps it)
         if logical not in self.model.selected_cols:
             self.select_columns({logical})
@@ -451,29 +505,31 @@ class BrowseMixin:
         act.setToolTip(f"A chart of {name} for the records in the table")
         act.triggered.connect(lambda: self.visualize_statistics(logical))
         menu.addSeparator()
-        menu.addAction("Autosize This Column").triggered.connect(
-            lambda: self.autosize_columns([logical]))
-        menu.addAction("Autosize All Columns").triggered.connect(self.autosize_columns)
-        menu.addAction("Set Column Width…").triggered.connect(
-            lambda: self.set_column_width(logical))
-        menu.addAction(f"Hide Column {name}").triggered.connect(
-            lambda: self._hide_column(logical))
+        if columns:
+            menu.addAction("Autosize This Column").triggered.connect(
+                lambda: self.autosize_columns([logical]))
+            menu.addAction("Autosize All Columns").triggered.connect(self.autosize_columns)
+            menu.addAction("Set Column Width…").triggered.connect(
+                lambda: self.set_column_width(logical))
+        menu.addAction(f"Hide Column {name}" if columns else f"Hide Field {name}"
+                       ).triggered.connect(lambda: self._hide_column(logical))
         menu.addAction(icons.native(icons.COLUMNS), "Columns…").triggered.connect(
             self._choose_columns)
         # ArcGIS Pro's Freeze / Unfreeze Column: only the view changes
         frozen = self.frozen
-        if frozen.is_frozen(logical):
-            act = menu.addAction(f"Unfreeze Column {name}")
-            act.setToolTip("Let it scroll again (it stays first among the scrolling "
-                           "columns)")
-            act.triggered.connect(lambda: frozen.unfreeze(logical))
-        else:
-            act = menu.addAction(f"Freeze Column {name}")
-            act.setToolTip("Keep it at the left edge while the other columns scroll "
-                           "(the layer's field order does not change)")
-            act.triggered.connect(lambda: frozen.freeze(logical))
-        if frozen.names:
-            menu.addAction("Unfreeze All Columns").triggered.connect(frozen.unfreeze_all)
+        if columns:
+            if frozen.is_frozen(logical):
+                act = menu.addAction(f"Unfreeze Column {name}")
+                act.setToolTip("Let it scroll again (it stays first among the scrolling "
+                               "columns)")
+                act.triggered.connect(lambda: frozen.unfreeze(logical))
+            else:
+                act = menu.addAction(f"Freeze Column {name}")
+                act.setToolTip("Keep it at the left edge while the other columns scroll "
+                               "(the layer's field order does not change)")
+                act.triggered.connect(lambda: frozen.freeze(logical))
+            if frozen.names:
+                menu.addAction("Unfreeze All Columns").triggered.connect(frozen.unfreeze_all)
         menu.addSeparator()
         act = menu.addAction(icons.native(icons.CALCULATE), f"Calculate {name}…")
         act.setEnabled(self.can_calculate(name))
@@ -488,4 +544,4 @@ class BrowseMixin:
         act.triggered.connect(lambda: self.delete_field(name))
         menu.addAction(icons.native(icons.FIELD_PROPS), "Field Properties…").triggered.connect(
             lambda: self.field_properties(name))
-        menu.exec(header.mapToGlobal(pos))
+        menu.exec(global_pos)

@@ -33,6 +33,10 @@ def start_qgis(theme=None):
     built-in dark look (Fusion with the system's dark palette), or the name
     of a QGIS UI theme such as "Night Mapping"."""
     from qgis.core import QgsApplication
+    # a fresh settings folder for every run: nothing a run saves (a button
+    # switched off, a window size) carries into the next one
+    profile = tempfile.mkdtemp(prefix="gts_profile_")
+    os.environ["QGIS_CUSTOM_CONFIG_PATH"] = profile
     app = QgsApplication([], True)
     app.initQgis()
     # QGIS itself registers the editor widgets at startup (forms, cell editors)
