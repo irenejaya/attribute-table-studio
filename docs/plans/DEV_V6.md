@@ -110,4 +110,4 @@ views to three.
    another.
 2. Editing in the view from the start, or read-only first (a double-click
    opens that record in Form View).
-3. Version: 1.5, on dev-v6 (1.4 is on main, tagged final_1-4).
+3. Version: 1.5, on dev-v6 (1.4 is on main).
