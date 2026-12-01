@@ -149,7 +149,9 @@ As decided, with these choices:
 - **Filter boxes beside the names**: the table's filter boxes (the same
   kind, operators and value lists); a filter typed here goes into the
   table's box and filters from there, and the boxes here show the table's
-  after every filter, Clear filters or layout change.
+  after every filter, Clear filters or layout change. Their column is 150 px
+  wide (asked for after the build, from 220 px, compared at 176 and 150 px):
+  more room for the records; a long list of values shows its start.
 - **The fields follow the table's columns**: hidden columns are hidden
   here, moved columns move here; a click on a name selects the field, a
   double-click sorts by it, right-click gives the table's field menu without

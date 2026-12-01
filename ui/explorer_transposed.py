@@ -260,7 +260,7 @@ class FieldHeader(QHeaderView):
 
     PAD = 8
     ARROW = 22                                   # room for the sort arrow
-    FILTER_W = 220
+    FILTER_W = 150                               # the filter boxes' column
 
     def __init__(self, panel, parent=None):
         super().__init__(Qt.Orientation.Vertical, parent)
