@@ -5,8 +5,16 @@ Form View: the table turned on its side. The fields run down the left and
 each record is a column, with its number and tick box at the top, so
 several records can be read side by side, as in Form View but together.
 
-Status: **tested as a prototype**, waiting for the answers at the end before
-the build.
+Status: **decided**; round 1 builds it (version 1.5).
+
+## Decisions
+
+| Question | Decision |
+| --- | --- |
+| Name | **Transposed View**, in the View menu after Table View and Form View |
+| What it does | The same as Table View, except the summary statistics cards: the records, filters, sort, scope, selection, editing (the same editors, edit session and constraint checks), copying, menus, Find and Go to field |
+| Filters | A filter set in Table View applies here (it is the same list of records); each field also has its filter box beside its name here, linked to the table's, so a filter set in either view is set in both |
+| Version | 1.5, on dev-v6 |
 
 ## The idea
 
@@ -117,10 +125,9 @@ The table's code stays as it is: the new view reads the table's record
 model and does not change it. Only the View menu's switch grows from two
 views to three.
 
-## Questions
+## Answers
 
-1. The name in the View menu: Transposed View, Side by Side View, or
-   another.
-2. Editing in the view from the start, or read-only first (a double-click
-   opens that record in Form View).
-3. Version: 1.5, on dev-v6 (1.4 is on main).
+1. The name: Transposed View.
+2. Treated the same as Table View, editing included; the summary statistics
+   can stay out; filters from the table's columns apply here.
+3. Version 1.5.
