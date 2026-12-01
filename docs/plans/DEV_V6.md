@@ -28,6 +28,15 @@ the build.
   hidden here, in the table's order.
 - **The cells look as in the table**: the colours by field type, NULL in
   grey italics, conditional formatting, the mark of an unsaved edit.
+- **It looks like Table View** (asked for after the first prototype), as
+  it is built from Table View's own parts: its view class (the style sheet,
+  the # corner, the grid, the keys), its cell painter (colours by field
+  type, NULL in grey italics, the selection, conditional formatting, Find
+  and unsaved-edit marks, numbers to the right and text to the left) and
+  its left column's tick box and number, turned to run across the top.
+  Each record is a stripe, as each row is in the table, and the field names
+  down the left have the table's column-name look (bold on the header
+  colour).
 - **Left out**: the statistics cards and column filters belong to the
   table's column headers and stay there (filters set there still apply);
   Freeze Column has nothing to do here, as the field names always show.
@@ -59,6 +68,10 @@ too.
 The view itself took no memory to speak of (QGIS 3.44: 80 MB for the record
 header of 10 million columns); a filter or a sort took what the table's
 own read takes.
+
+Built from Table View's parts (the look above), the view timed the same
+on 10,000,000 records (QGIS 4.4): switching 0.07 s, the last record 0.06 s,
+40 jumps across 0.81 s, QGIS never pausing for more than 79 ms.
 
 ### 1,000,000 records
 
