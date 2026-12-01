@@ -1,0 +1,113 @@
+# dev-v6 plan: Transposed view in Attribute Explorer (draft)
+
+A third way to see the records in Attribute Explorer, beside Table View and
+Form View: the table turned on its side. The fields run down the left and
+each record is a column, with its number and tick box at the top, so
+several records can be read side by side, as in Form View but together.
+
+Status: **tested as a prototype**, waiting for the answers at the end before
+the build.
+
+## The idea
+
+```
+ #            1             2             3            ...
+              [ ]           [x]           [x]
+ PARCEL_ID    P-170001      P-170002      P-170003
+ LAND_USE     RESIDENTIAL   RESIDENTIAL   RESIDENTIAL
+ SCORE_MAX    94.14         34.52         61.02
+ OWNER_ID     NULL          NULL          NULL
+```
+
+- **The records are the table's**: the same filters, sort, scope and
+  Selected only; turning on Selected only and then this view shows the
+  selected records side by side.
+- **Selection both ways**: a record's tick box selects it on the layer, and
+  records selected anywhere are highlighted.
+- **The fields are the table's**: a field hidden in the Columns chooser is
+  hidden here, in the table's order.
+- **The cells look as in the table**: the colours by field type, NULL in
+  grey italics, conditional formatting, the mark of an unsaved edit.
+- **Left out**: the statistics cards and column filters belong to the
+  table's column headers and stay there (filters set there still apply);
+  Freeze Column has nothing to do here, as the field names always show.
+
+## How it was tested
+
+A prototype outside the plugin (nothing in the tool changed) was added to
+the real Attribute Explorer while it ran: a model that turns each (field,
+record) cell into the table's (record, field) cell, read from the
+Explorer's own record model, a # header with each record's number and tick
+box, and the field names down the left. It reads only the records on
+screen, as the table does. Made-up GeoPackage tables, headless QGIS 4.4
+(Qt 6.11) and 3.44 (Qt 5.15) in this container. Every check compared 200
+random cells with the table's: all matched, after filtering and sorting
+too.
+
+### 10,000,000 records
+
+| With the view shown | QGIS 4.4 | Longest pause | QGIS 3.44 | Longest pause |
+| --- | --- | --- | --- | --- |
+| Switch to the view | 0.07 s | 10 ms | 0.14 s | 10 ms |
+| Jump to the last record | 0.06 s | 10 ms | 0.06 s | 10 ms |
+| 40 jumps across the records | 0.83 s | 54 ms | 0.83 s | 23 ms |
+| A filter (559,403 records left) | 2.0 s | 25 ms | 2.3 s | 103 ms |
+| A sort | 0.27 s | 59 ms | 0.29 s | 60 ms |
+| The filter cleared | 25.9 s | 105 ms | 25.9 s | 153 ms |
+| Back to the table | 0.08 s | 10 ms | 0.09 s | 10 ms |
+
+The view itself took no memory to speak of (QGIS 3.44: 80 MB for the record
+header of 10 million columns); a filter or a sort took what the table's
+own read takes.
+
+### 1,000,000 records
+
+Switching took 0.07 to 0.10 s, jumping to the last record 0.06 s, a filter
+0.24 s and a sort 0.06 s on both versions, QGIS never pausing for more than
+80 ms. One run of the sort paused 245 ms; the two runs after it 17 and 18 ms.
+
+### The one limit: Qt adds up the column widths
+
+Qt keeps the total width of all columns in one number that stops at about
+2,147 million pixels. Under it, any number of columns is instant: 20,000,000
+records with 100 px columns drew in 0.06 s and jumped to the last record in
+0.02 s; 14,000,000 (QGIS 4.4) and 17,000,000 (QGIS 3.44) with 120 px columns
+too. Over it, Qt freezes: 20,000,000 records with 120 px columns took 118 s
+to draw once, QGIS not answering meanwhile.
+
+So the view keeps records x column width under the limit, with room to
+spare: the column width narrows for very many records (120 px up to about
+16 million records, then less), and past a readable minimum (60 px, about
+33 million records) the view says how many records there are and asks for
+a filter or Selected only instead of drawing them.
+
+## The build (one round)
+
+1. **The view**: a third page of the Explorer, Table View / Form View /
+   the new view in the View menu; the # header (number and tick box per
+   record; click, Ctrl+click and Shift+click or drag select as in the
+   table's left column), the field names down the left (in the table's
+   order, hidden fields hidden), the cells painted as in the table.
+2. **Kept in step**: switching keeps the current record in view both ways;
+   filters, sorts, scopes, edits made elsewhere and the selection show at
+   once; the column width limit above.
+3. **Copy and menus**: Ctrl+C copies the framed cell, the right-click menu
+   of a record as in the table (Zoom to, Pan to, Flash, Inspect...).
+4. **Editing** (if wanted): the field's own QGIS editor in the cell, in the
+   same edit session, with the same constraint checks as the table.
+5. **Tests** on QGIS 4.4 then 3.44 (the cells against the table's, the
+   selection both ways, the switch with unsaved edits, 10,000,000 records,
+   the width limit), Help (the Explorer's Overview), README, screenshots,
+   changelog.
+
+The table's code stays as it is: the new view reads the table's record
+model and does not change it. Only the View menu's switch grows from two
+views to three.
+
+## Questions
+
+1. The name in the View menu: Transposed View, Side by Side View, or
+   another.
+2. Editing in the view from the start, or read-only first (a double-click
+   opens that record in Form View).
+3. Version: 1.5, on dev-v6 (1.4 is on main, tagged final_1-4).
