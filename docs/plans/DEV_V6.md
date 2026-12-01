@@ -97,8 +97,8 @@ too. Over it, Qt freezes: 20,000,000 records with 120 px columns took 118 s
 to draw once, QGIS not answering meanwhile.
 
 So the view keeps records x column width under the limit, with room to
-spare: the column width narrows for very many records (120 px up to about
-16 million records, then less), and past a readable minimum (60 px, about
+spare: the column width narrows for very many records (140 px up to about
+14 million records, then less), and past a readable minimum (60 px, about
 33 million records) the view says how many records there are and asks for
 a filter or Selected only instead of drawing them.
 
