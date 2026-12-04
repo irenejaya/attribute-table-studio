@@ -110,7 +110,9 @@ class Keep(unittest.TestCase):
                     present.sort(key=lambda f: F.sort_key(F.group_value(values[f])),
                                  reverse=desc)
                     got = store.sorted_ids(logical, CP.ids(sorted(part)), desc)
-                    self.assertEqual(list(got), present + missing, (kind, desc, len(part)))
+                    # NULL the smallest value: first ascending, last descending
+                    want = present + missing if desc else missing + present
+                    self.assertEqual(list(got), want, (kind, desc, len(part)))
         nan = K.Store(("n",), [1, 2])
         b = S.builder(F.REAL, keep=True)
         b.add(float("nan"))

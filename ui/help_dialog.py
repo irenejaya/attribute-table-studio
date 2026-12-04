@@ -261,7 +261,8 @@ is shown again. The list shows each field's type icon, name and QGIS type.</p>
 one, Shift+click a range; <b>Ctrl+C</b> copies their values for the records
 shown, with the field names first; clicking a cell or <b>Escape</b> clears it).
 Double-click a column name to sort (again for descending, a third time to
-reset). Right-click a name and choose <b>Freeze Column</b> to keep it at the
+reset). NULL counts as the smallest value, as in QGIS's attribute table: first
+in an ascending sort, last in a descending one. Right-click a name and choose <b>Freeze Column</b> to keep it at the
 left edge while the other columns scroll (as in ArcGIS Pro; several can be
 frozen, in the order you freeze them); <b>Unfreeze Column</b> lets it scroll
 again as the first scrolling column, and <b>Unfreeze All Columns</b> frees

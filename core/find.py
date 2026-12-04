@@ -92,18 +92,20 @@ def search(source, fids, fields, cols, matcher, job, step=2000):
     if len(rows) <= FID_FILTER_LIMIT:
         req.setFilterFids(list(rows))
     total, done = len(rows), 0
-    for feat in source.getFeatures(req):
-        row = rows.get(feat.id())
-        if row is None:
-            continue
-        attrs = feat.attributes()
-        base = row * n
-        for k, col in enumerate(cols):
-            value = attrs[col]
-            if not F.is_null(value) and matcher.matches(F.cell_text(fields[col], value)):
-                hits.append(base + k)
-        done += 1
-        if done % step == 0:
-            job.check()
-            job.report(100.0 * done / total)
+    from .gdal_guard import quiet_gdal
+    with quiet_gdal():
+        for feat in source.getFeatures(req):
+            row = rows.get(feat.id())
+            if row is None:
+                continue
+            attrs = feat.attributes()
+            base = row * n
+            for k, col in enumerate(cols):
+                value = attrs[col]
+                if not F.is_null(value) and matcher.matches(F.cell_text(fields[col], value)):
+                    hits.append(base + k)
+            done += 1
+            if done % step == 0:
+                job.check()
+                job.report(100.0 * done / total)
     return array("q", sorted(hits))

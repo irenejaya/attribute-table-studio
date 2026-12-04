@@ -123,7 +123,8 @@ by the records shown in the table when that is different: **9,434 (484)**.
   ![Map filter](docs/screenshots/dark_map_filter.png)
 - Click a column name to select the whole column (Ctrl / Shift+click for
   more; Ctrl+C copies their values with the field names); double-click it to
-  sort (ascending, descending, off). Drag to reorder, *Columns* to show / hide /
+  sort (ascending, descending, off; NULL counts as the smallest value, first
+  ascending and last descending, as in QGIS's attribute table). Drag to reorder, *Columns* to show / hide /
   reorder (Shift+click selects a range of fields, Ctrl+click adds one; Space or
   *Toggle Selection* ticks them together); layouts are saved with the layer in
   the project.

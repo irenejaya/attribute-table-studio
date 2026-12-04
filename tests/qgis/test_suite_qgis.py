@@ -297,11 +297,27 @@ class SuiteTests(unittest.TestCase):
         self.assertTrue(H.wait_for(lambda: idle(panel)))
         top = panel.model.raw_value(0, fl)
         self.assertEqual(top, max(f["SCORE_MAX"] for f in self.layer.getFeatures()))
+        # NULL is the smallest value, as in QGIS's attribute table: first
+        # ascending, last descending, the values in order between
         sd = self.layer.fields().indexOf("SURVEY_DATE")
-        panel._on_sort_clicked(sd)
-        self.assertTrue(H.wait_for(lambda: idle(panel)))
-        self.assertTrue(F.is_null(panel.model.raw_value(len(panel.model.fids) - 1, sd)))
-        panel._on_sort_clicked(sd)
+        for logical in (sd, self.layer.fields().indexOf("IS_VACANT"), fl):
+            for desc in (False, True):
+                panel.sort_by(logical, desc)
+                self.assertTrue(H.wait_for(lambda: idle(panel)))
+                shown = [panel.model.raw_value(r, logical)
+                         for r in range(len(panel.model.fids))]
+                nulls = [F.is_null(v) for v in shown]
+                n_null = sum(nulls)
+                if desc:
+                    self.assertEqual(nulls, [False] * (len(shown) - n_null) + [True] * n_null)
+                else:
+                    self.assertEqual(nulls, [True] * n_null + [False] * (len(shown) - n_null))
+                values = [F.sort_key(F.group_value(v)) for v in shown if not F.is_null(v)]
+                self.assertEqual(values, sorted(values, reverse=desc))
+        self.assertGreater(sum(1 for f in self.layer.getFeatures()
+                               if F.is_null(f["SURVEY_DATE"])), 0)
+        panel._on_sort_clicked(sd)            # ascending
+        panel._on_sort_clicked(sd)            # descending
         panel._on_sort_clicked(sd)            # third click: back to id order
         self.assertTrue(H.wait_for(lambda: idle(panel)))
         self.assertEqual(list(panel.model.fids), sorted(panel.model.fids))
@@ -843,6 +859,12 @@ class SuiteTests(unittest.TestCase):
             present = [v for v in shown if v is not None]
             self.assertEqual(present, sorted(present, reverse=True))
             self.assertTrue(all(v is None for v in shown[len(present):]))   # NULL last
+            panel.sort_by(area, False)                      # ascending: NULL first
+            self.assertTrue(H.wait_for(lambda: idle(panel), 120))
+            shown = [panel.model.raw_value(r, area) for r in range(len(panel.model.fids))]
+            present = [v for v in shown if v is not None]
+            self.assertTrue(all(v is None for v in shown[:len(shown) - len(present)]))
+            self.assertEqual(present, sorted(present))
             # an edit: what was kept belongs to the old layer state
             lyr.startEditing()
             first = next(lyr.getFeatures())
@@ -3043,6 +3065,126 @@ class SuiteTests(unittest.TestCase):
             type(self.plugin.toolbar)) if tb.objectName() == "AttributeTableStudioToolbar"]
         self.assertEqual(len(bars), 1)
         self.assertEqual(len(bars[0].actions()), 4)
+
+    def test_15_broken_gdal_error_handler(self):
+        """Another plugin's broken GDAL error handler (one called with the
+        wrong arguments) turned every GDAL warning into a Python exception
+        inside QGIS's reads: the table failed to draw and a cell edit was not
+        written (its old value came back).  The Explorer's reads and edits
+        now go past it."""
+        import shutil
+        import sqlite3
+        import traceback
+        from osgeo import gdal
+        from qgis.core import QgsFeatureRequest, QgsVectorLayer
+        src = H.demo_layer(n=200, seed=3, name="Warning parcels")
+        path = src.source().split("|")[0]
+        QgsProject.instance().removeMapLayer(src.id())
+        copy = os.path.join(tempfile.mkdtemp(), "warning.gpkg")
+        shutil.copy(path, copy)
+        con = sqlite3.connect(copy)
+        table = [r[0] for r in con.execute("select table_name from gpkg_contents")][0]
+        for (trig,) in con.execute("select name from sqlite_master where type = 'trigger'"
+                                   ).fetchall():
+            con.execute(f'drop trigger "{trig}"')     # plain SQLite cannot run them
+        con.execute(f'update "{table}" set SURVEY_DATE = \'2023-13-45x\' where fid % 7 = 0')
+        con.commit()
+        con.close()
+        lyr = QgsVectorLayer(copy + f"|layername={table}", "Warning parcels", "ogr")
+        QgsProject.instance().addMapLayer(lyr)
+
+        def gdal_error_handler(err_class, err_num, err_msg):
+            pass
+        gdal.PushErrorHandler(lambda *a: gdal_error_handler())      # as written wrongly
+        errors = []
+        hook = sys.excepthook
+        try:
+            with self.assertRaises(SystemError):                     # QGIS's own read fails
+                list(lyr.getFeatures(QgsFeatureRequest().setFilterFids(list(range(1, 30)))))
+            sys.excepthook = lambda t, v, tb: errors.append(
+                "".join(traceback.format_exception(t, v, tb)))
+            panel = self.plugin.open_explorer(lyr)
+            self.assertTrue(H.wait_for(lambda: idle(panel)))
+            panel.view.repaint()
+            sd = lyr.fields().indexOf("SURVEY_DATE")
+            pid = lyr.fields().indexOf("PARCEL_ID")
+            self.assertEqual(len(panel.model.fids), 200)
+            self.assertTrue(all(panel.model.display_text(r, pid) for r in range(200)))
+            for mode in ("transposed", "form", "table"):
+                panel.set_view(mode)
+                H.settle(0.1)
+            panel.sort_by(sd, False)
+            self.assertTrue(H.wait_for(lambda: idle(panel)))
+            lyr.startEditing()
+            H.settle(0.2)
+            fid = panel.model.fid(6)
+            self.assertTrue(panel.model.setData(panel.model.index(6, pid), "EDITED"))
+            self.assertEqual(lyr.getFeature(fid)["PARCEL_ID"], "EDITED")
+            lyr.rollBack()
+            self.plugin.explorers[lyr.id()].close()
+            H.settle(0.1)
+        finally:
+            sys.excepthook = hook
+            gdal.PopErrorHandler()
+            QgsProject.instance().removeMapLayer(lyr.id())
+        self.assertEqual(errors, [], "\n".join(errors[:2]))
+
+    def test_15b_fast_cell_edits_are_kept(self):
+        """Double-click a cell, type, double-click the next one at once: every
+        value typed is written, none comes back to its old value."""
+        from qgis.PyQt.QtTest import QTest
+        from qgis.PyQt.QtWidgets import QApplication, QLineEdit
+        lyr = H.demo_layer(n=300, seed=8, name="Fast parcels")
+        panel = self.plugin.open_explorer(lyr)
+        try:
+            win = panel.window()
+            win.show()
+            win.activateWindow()
+            QTest.qWaitForWindowActive(win, 2000)
+            self.assertTrue(H.wait_for(lambda: idle(panel)))
+            lyr.startEditing()
+            H.settle(0.3)
+            view, model = panel.view, panel.model
+            for name, typed in (("PARCEL_ID", lambda k: f"T-{k}"),
+                                ("SCORE_MAX", lambda k: f"{k}.5")):
+                col = lyr.fields().indexOf(name)
+                panel._scroll_to_column(col)
+                H.settle(0.2)
+                done = []
+                for k in range(8):
+                    index = model.index(2 + k, col)
+                    view.scrollTo(index)
+                    pos = view.visualRect(index).center()
+                    # a real double-click: press and release, then the double-click
+                    QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton,
+                                     Qt.KeyboardModifier.NoModifier, pos)
+                    QTest.mouseDClick(view.viewport(), Qt.MouseButton.LeftButton,
+                                      Qt.KeyboardModifier.NoModifier, pos)
+                    QApplication.processEvents()
+                    editors = [w[0].widget() for w in view.itemDelegate()._wrappers.values()
+                               if w[1].row() == 2 + k and w[1].column() == col]
+                    self.assertTrue(editors, f"{name}: no editor on row {2 + k}")
+                    ed = editors[-1]
+                    box = ed if isinstance(ed, QLineEdit) else ed.findChild(QLineEdit)
+                    box.selectAll()
+                    QTest.keyClicks(box, typed(k))
+                    done.append((model.fid(2 + k), typed(k)))
+                QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton,
+                                 Qt.KeyboardModifier.NoModifier,
+                                 view.visualRect(model.index(40, col)).center())
+                self.assertTrue(H.wait_for(lambda: idle(panel)))
+                H.settle(0.3)
+                for fid, value in done:
+                    have = lyr.getFeature(fid)[name]
+                    self.assertEqual(str(have) if name == "PARCEL_ID" else float(have),
+                                     value if name == "PARCEL_ID" else float(value))
+                    self.assertEqual(model.display_text(model.row_of(fid), col),
+                                     value if name == "PARCEL_ID" else F.cell_text(
+                                         lyr.fields().at(col), float(value)))
+        finally:
+            lyr.rollBack()
+            self.plugin.explorers[lyr.id()].close()
+            QgsProject.instance().removeMapLayer(lyr.id())
 
 
 if __name__ == "__main__":

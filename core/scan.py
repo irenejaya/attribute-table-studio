@@ -66,7 +66,8 @@ def scan(spec, job, attr_idxs=(), want_fids=True, sort=None, sort_expr=None,
     Returns (fids, columns) where columns[i] holds the raw values of
     attr_idxs[i] in the same record order as fids.  *sort* = (field index,
     descending) orders the records by that field, *sort_expr* =
-    (expression, descending) by an expression (NULL always last);
+    (expression, descending) by an expression (NULL first ascending, last
+    descending, as QGIS's attribute table sorts);
     otherwise records are ordered by feature id.  The fids are a compact
     list (``array('q')``), or None when not wanted (then none are kept).
 
@@ -236,4 +237,4 @@ def _sort_order(keys, desc):
         (missing if F.is_null(v) else present).append(i)
     gv, sk = F.group_value, F.sort_key
     present.sort(key=lambda i: sk(gv(keys[i])), reverse=desc)
-    return present + missing
+    return present + missing if desc else missing + present

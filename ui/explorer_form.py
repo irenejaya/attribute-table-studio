@@ -25,6 +25,7 @@ from qgis.gui import QgsAttributeEditorContext, QgsAttributeForm, QgsFieldExpres
 
 from ..core import fields as F
 from ..core.compat import NO_GEOMETRY
+from ..core.gdal_guard import quiet_gdal
 from . import icons
 from . import widgets as W
 from .explorer_dialogs import form_context
@@ -93,14 +94,15 @@ class FeatureListModel(QAbstractListModel):
         if exp is None or not exp.needsGeometry():
             req.setFlags(NO_GEOMETRY)
         got = set()
-        for feat in self.layer.getFeatures(req):
-            label = ""
-            if exp is not None and exp.expression():
-                self._ctx.setFeature(feat)
-                value = exp.evaluate(self._ctx)
-                label = F.NULL_TEXT if F.is_null(value) else F.display_value(value)
-            self._labels[feat.id()] = label or f"Feature {feat.id()}"
-            got.add(feat.id())
+        with quiet_gdal():
+            for feat in self.layer.getFeatures(req):
+                label = ""
+                if exp is not None and exp.expression():
+                    self._ctx.setFeature(feat)
+                    value = exp.evaluate(self._ctx)
+                    label = F.NULL_TEXT if F.is_null(value) else F.display_value(value)
+                self._labels[feat.id()] = label or f"Feature {feat.id()}"
+                got.add(feat.id())
         for fid in chunk:
             self._labels.setdefault(fid, f"Feature {fid}")
 

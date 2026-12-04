@@ -23,6 +23,7 @@ from qgis.gui import (
 
 from ..core import fields as F
 from ..core import settings
+from ..core.gdal_guard import shielded
 from . import explorer_dialogs as D
 from . import explorer_edit as E
 from . import explorer_ops as OPS
@@ -383,6 +384,7 @@ class EditingMixin:
             "match the active filters are not shown.", "success",
             action=("Show edited and new", lambda: self.set_view_scope("edited")))
 
+    @shielded
     def delete_selected(self):
         layer = self.layer
         e = self.edit
@@ -413,6 +415,7 @@ class EditingMixin:
         else:
             self.status.set_status("The features could not be deleted", "error")
 
+    @shielded
     def copy_features(self):
         if not self.layer.selectedFeatureCount():
             return
@@ -422,6 +425,7 @@ class EditingMixin:
             f"Copied {n:,} feature(s) to the QGIS clipboard"
             + (f" ({hidden:,} not shown)" if hidden else ""), "success")
 
+    @shielded
     def cut_features(self):
         """Cut, as QGIS's Cut Features does it: the selected features go to
         the QGIS clipboard, then are deleted as one undo step (QGIS's Python
@@ -441,6 +445,7 @@ class EditingMixin:
             self.status.set_status("The features were copied to the QGIS clipboard but "
                                    "could not be deleted", "error")
 
+    @shielded
     def paste_features(self):
         e = self.edit
         if not (e.editing and e.capable(E.CAP_ADD)):
