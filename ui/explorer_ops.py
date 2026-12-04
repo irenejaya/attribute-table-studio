@@ -281,12 +281,16 @@ def delete_impact(layer, fids):
     return ", ".join(names), extra
 
 
-def delete_features(layer, fids):
-    """Delete *fids* (with QGIS relation cascades) as one undo command."""
-    layer.beginEditCommand(f"Attribute Explorer: delete {len(fids):,} feature(s)")
+def delete_features(layer, fids, title=None, cascade=True):
+    """Delete *fids* as one undo command (*title*), with QGIS relation
+    cascades unless *cascade* is False (QGIS's Cut Features has none)."""
+    layer.beginEditCommand(title or f"Attribute Explorer: delete {len(fids):,} feature(s)")
     try:
-        ok = layer.deleteFeatures(list(fids), QgsVectorLayer.DeleteContext(
-            True, QgsProject.instance()))
+        if cascade:
+            ok = layer.deleteFeatures(list(fids), QgsVectorLayer.DeleteContext(
+                True, QgsProject.instance()))
+        else:
+            ok = layer.deleteFeatures(list(fids))
     except TypeError:
         ok = layer.deleteFeatures(list(fids))
     if ok:

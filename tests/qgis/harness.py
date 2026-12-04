@@ -177,13 +177,6 @@ class FakeIface:
                                for f in layer.getSelectedFeatures()]
         self.calls.append(("copy", layer.selectedFeatureCount()))
 
-    def cutSelectionToClipboard(self, layer):
-        self.copySelectionToClipboard(layer)
-        layer.beginEditCommand("Cut features")
-        layer.deleteSelectedFeatures()
-        layer.endEditCommand()
-        self.calls.append(("cut", len(FakeIface.clipboard)))
-
     def pasteFromClipboard(self, layer):
         from qgis.core import QgsFeature
         feats = []

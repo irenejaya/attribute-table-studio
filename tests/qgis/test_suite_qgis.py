@@ -93,6 +93,23 @@ class SuiteTests(unittest.TestCase):
         cls.plugin.unload()
 
     # ------------------------------------------------------------------
+    def test_00_iface_calls_exist_in_qgis(self):
+        """Every QGIS interface method the plugin calls exists in QGIS's own
+        interface (the tests' stand-in once had a Cut that QGIS lacks)."""
+        import re
+        from qgis.gui import QgisInterface
+        root = H.ROOT
+        used = set()
+        for folder in ("", "core", "ui"):
+            base = os.path.join(root, folder)
+            for name in os.listdir(base):
+                if name.endswith(".py"):
+                    with open(os.path.join(base, name), encoding="utf-8") as fh:
+                        used |= set(re.findall(r"\biface\.([A-Za-z_]+)", fh.read()))
+        self.assertIn("copySelectionToClipboard", used)
+        missing = sorted(n for n in used if not hasattr(QgisInterface, n))
+        self.assertEqual(missing, [])
+
     def test_01_toolbar_menu_shortcuts(self):
         tb = self.plugin.toolbar
         texts = [a.text() for a in tb.actions()]

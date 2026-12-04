@@ -423,14 +423,23 @@ class EditingMixin:
             + (f" ({hidden:,} not shown)" if hidden else ""), "success")
 
     def cut_features(self):
+        """Cut, as QGIS's Cut Features does it: the selected features go to
+        the QGIS clipboard, then are deleted as one undo step (QGIS's Python
+        interface has Copy and Paste but no Cut)."""
         e = self.edit
-        if not (e.editing and e.capable(E.CAP_DELETE)) or not self.layer.selectedFeatureCount():
+        layer = self.layer
+        if not (e.editing and e.capable(E.CAP_DELETE)) or not layer.selectedFeatureCount():
             return
         self.flush_editors()
-        n = self.layer.selectedFeatureCount()
-        self.iface.cutSelectionToClipboard(self.layer)
-        self.status.set_status(f"Cut {n:,} feature(s) to the QGIS clipboard (unsaved)",
-                               "success")
+        ids = sorted(layer.selectedFeatureIds())
+        self.iface.copySelectionToClipboard(layer)
+        if OPS.delete_features(layer, ids, f"Attribute Explorer: cut {len(ids):,} "
+                               "feature(s)", cascade=False):
+            self.status.set_status(
+                f"Cut {len(ids):,} feature(s) to the QGIS clipboard (unsaved)", "success")
+        else:
+            self.status.set_status("The features were copied to the QGIS clipboard but "
+                                   "could not be deleted", "error")
 
     def paste_features(self):
         e = self.edit
