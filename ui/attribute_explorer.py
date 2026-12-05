@@ -460,8 +460,8 @@ class ExplorerPanel(EditingMixin, BrowseMixin, QWidget):
             (lyr.selectionChanged, self._on_layer_selection),
             (lyr.attributeValueChanged, self._on_attribute_changed),
             (lyr.geometryChanged, self._on_geometry_changed),
-            (lyr.featureAdded, self._on_features_changed),
-            (lyr.featuresDeleted, self._on_features_changed),
+            (lyr.featureAdded, self._on_feature_added),
+            (lyr.featuresDeleted, self._on_features_deleted),
             (lyr.dataChanged, self._on_features_changed),
             (lyr.afterRollBack, self._on_features_changed),
             (lyr.subsetStringChanged, self._on_subset_changed),
@@ -588,6 +588,80 @@ class ExplorerPanel(EditingMixin, BrowseMixin, QWidget):
         if self._subset_busy:            # our own map filter, not new data
             return
         self._note_mutation()
+
+    def _on_features_deleted(self, fids):
+        if self._subset_busy:            # our own map filter, not new data
+            return
+        self._drop_rows(fids)
+        self._note_mutation()
+
+    def _on_feature_added(self, fid):
+        if self._subset_busy:            # our own map filter, not new data
+            return
+        self._returned.add(fid)          # put back with the next refresh
+        self._note_mutation()
+
+    def _drop_rows(self, fids):
+        """Deleted features leave the table at once, as QGIS's attribute
+        table drops their rows (the rescan that follows takes seconds on
+        millions of records).  QGIS also takes them out of the layer's
+        selection without its selection signal, so the selected count and
+        the buttons follow here."""
+        if not self.cell_editing():      # an open editor waits for the rescan
+            self._keep_place(lambda: self.model.remove_fids(fids))
+        if self.layer is not None and set(self.layer.selectedFeatureIds()) != self.model.selected:
+            self._on_layer_selection()
+        else:
+            self._update_status()
+
+    def _return_rows(self):
+        """Features back in the layer (Undo of a delete, Redo of an undone
+        delete) return to the table at once while it shows every record in
+        feature id order, as QGIS's table shows them again.  A filtered,
+        sorted or narrowed table waits for its rescan, which places them;
+        so do new records (negative ids until saved)."""
+        fids, self._returned = self._returned, set()
+        fids = [f for f in fids if f >= 0]
+        if not fids or self.cell_editing() or not self._in_id_order():
+            return
+        self._keep_place(lambda: self.model.insert_fids(fids))
+
+    def _in_id_order(self):
+        """Every record of the layer, in feature id order: no filter, sort,
+        scope, drill-through, map filter or selected-first."""
+        return (self.view_scope == "all" and self.external is None
+                and not self.expr_filter and self.sort is None and not self.sort_expr
+                and not self._map_filter and not (self.selected_top and self.model.selected)
+                and not self._active_filters() and self.model.in_id_order())
+
+    def _keep_place(self, change):
+        """Rows taken out or put in by *change* (True when the rows
+        changed): the framed cell stays on its feature (else its row) and
+        the view stays where it is, never jumping."""
+        view = self.view
+        current = view.currentIndex()
+        row = current.row() if current.isValid() else None
+        col = current.column() if current.isValid() else max(view.columnAt(0), 0)
+        fid = self.model.fid(row) if row is not None else None
+        hbar, vbar = view.horizontalScrollBar(), view.verticalScrollBar()
+        h_before, v_before = hbar.value(), vbar.value()
+        if not change():
+            return False
+        target = self.model.row_of(fid) if fid is not None else None
+        if target is None and row is not None and self.model.rowCount():
+            target = min(row, self.model.rowCount() - 1)      # the next one
+        if target is not None:
+            view.setAutoScroll(False)     # no jump to the frame
+            view.setCurrentIndex(self.model.index(target, col))
+            view.setAutoScroll(True)
+        hbar.setValue(h_before)
+        vbar.setValue(v_before)
+        self._anchor = None
+        view.verticalHeader().updateGeometry()
+        if self.is_form_view():
+            self.form_view.set_fids(self.model.fids)
+        self._update_labels()
+        return True
 
     def _on_subset_changed(self):
         if self._subset_busy:
@@ -1727,10 +1801,50 @@ class ExplorerPanel(EditingMixin, BrowseMixin, QWidget):
         # (with the find bar open) F3 belong to the Explorer, not to QGIS
         if event.type() == QEvent.Type.ShortcutOverride and (
                 (self.edit.editing and event.matches(QKeySequence.StandardKey.Save))
-                or self._find_key(event)):
+                or self._find_key(event) or self._qgis_key(event)):
             event.accept()
             return True
         return super().event(event)
+
+    def _qgis_key(self, event):
+        """QGIS's attribute table shortcuts for the same commands here
+        (QgsAttributeTableDialog): Ctrl+E editing, Ctrl+R invert selection,
+        Ctrl+Shift+A deselect, Ctrl+J zoom and Ctrl+P pan to the selection,
+        Ctrl+W new field, Ctrl+L delete field, Ctrl+I field calculator.  Docked,
+        QGIS gives Ctrl+J, Ctrl+P and Ctrl+Shift+A back to its main window, and
+        so does the Explorer."""
+        mods = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+        ctrl, shift = Qt.KeyboardModifier.ControlModifier, Qt.KeyboardModifier.ShiftModifier
+        if mods == ctrl:
+            name = {Qt.Key.Key_E: "edit", Qt.Key.Key_R: "invert", Qt.Key.Key_W: "new_field",
+                    Qt.Key.Key_L: "delete_field", Qt.Key.Key_I: "calculator",
+                    Qt.Key.Key_J: "zoom", Qt.Key.Key_P: "pan"}.get(event.key())
+        elif mods == ctrl | shift and event.key() == Qt.Key.Key_A:
+            name = "deselect"
+        else:
+            return None
+        if name is None or self.layer is None:
+            return None
+        docked = getattr(self, "dock_btn", None) is not None and self.dock_btn.isChecked()
+        if docked and name in ("zoom", "pan", "deselect"):
+            return None
+        return name
+
+    def _run_qgis_key(self, name):
+        b = self.edit_bar
+        buttons = {"edit": b.edit_btn, "new_field": b.new_field_btn,
+                   "delete_field": b.delete_field_btn, "calculator": b.calc_btn}
+        if name in buttons:                      # as the button: its state, its command
+            if buttons[name].isEnabled():
+                buttons[name].click()
+        elif name == "invert":
+            self.invert_layer_selection()
+        elif name == "deselect":
+            self.deselect_all()
+        elif name == "zoom":
+            self.zoom_to_selection()
+        elif name == "pan":
+            self.pan_to_selection()
 
     def _find_key(self, event):
         mods = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
@@ -1746,6 +1860,10 @@ class ExplorerPanel(EditingMixin, BrowseMixin, QWidget):
     def keyPressEvent(self, event):
         if self.edit.editing and event.matches(QKeySequence.StandardKey.Save):
             self.save_edits()
+            return
+        name = self._qgis_key(event)
+        if name:
+            self._run_qgis_key(name)
             return
         action = self._find_key(event)
         if action in ("find", "replace"):
@@ -1785,10 +1903,10 @@ class ExplorerPanel(EditingMixin, BrowseMixin, QWidget):
         act.triggered.connect(self.copy_selected_rows)
         menu.addSeparator()
         menu.addAction(icons.native(icons.SELECT_ALL),
-                       "Select All Features").triggered.connect(self.select_all)
+                       "Select All Features").triggered.connect(self.select_layer_all)
         menu.addAction(icons.native(icons.INVERT),
                        "Invert Selection").triggered.connect(
-            self.invert_selection)
+            self.invert_layer_selection)
         menu.addAction(icons.native(icons.DESELECT),
                        "Deselect All Features").triggered.connect(self.deselect_all)
         if self.layer is not None and self.layer.isSpatial():
@@ -1828,6 +1946,10 @@ class ExplorerPanel(EditingMixin, BrowseMixin, QWidget):
         if fid is not None:
             menu.addSeparator()
             self.add_actions_menu(menu, fid)
+            if self.edit.editing and self.edit.capable(CAP_DELETE):
+                # as QGIS's attribute table: this record only
+                menu.addAction(icons.native(icons.DELETE_SELECTED), "Delete Feature"
+                               ).triggered.connect(lambda: self.delete_feature(fid))
             if self.edit.editing and self.edit.capable(CAP_DELETE) and n_sel:
                 menu.addAction(icons.native(icons.DELETE_SELECTED),
                                f"Delete Selected Features ({n_sel:,})…").triggered.connect(
@@ -2205,7 +2327,7 @@ class ExplorerPanel(EditingMixin, BrowseMixin, QWidget):
         view.pressed.connect(lambda *_: self.select_columns(set()))
         view.escapePressed.connect(lambda: self.select_columns(set()))
         view.rowActivated.connect(self._zoom_to_row)
-        view.selectAllRequested.connect(self.select_all)
+        view.selectAllRequested.connect(self.select_layer_all)   # Ctrl+A, as in QGIS
         view.copyCellRequested.connect(self.copy_current_cell)
         view.copyRowsRequested.connect(self.copy_selected_rows)
         view.toggleRequested.connect(

@@ -274,6 +274,40 @@ class Compact(Both):
         self.assertEqual(idx.first({11, 9}), 2)
         self.assertIsNone(CP.RowIndex(CP.ids()).row(1))
 
+    def test_rows_taken_out(self):
+        # deleted records leave the list at once; the index follows without
+        # a new sort, in either order
+        for start in ([5, 9, 11, 40, 41, 60], [40, 5, 60, 11, 9, 41]):
+            values = CP.ids(start)
+            idx = CP.RowIndex(values).build()
+            rows = idx.rows({11, 40, 99})
+            kept = CP.without_rows(values, rows)
+            self.assertIsInstance(kept, array)
+            self.assertEqual(list(kept), [v for v in start if v not in (11, 40)])
+            new = idx.without(rows, kept)
+            self.assertIs(new.values, kept)
+            for row, fid in enumerate(kept):
+                self.assertEqual(new.row(fid), row, (start, fid))
+            self.assertIsNone(new.row(11))
+            self.assertIsNone(new.row(40))
+            self.assertEqual(sorted(new.rows(set(kept))), list(range(len(kept))))
+            # an index not built yet is built for the new list when needed
+            lazy = CP.RowIndex(values).without(rows, kept)
+            self.assertEqual(lazy.row(kept[-1]), len(kept) - 1)
+        self.assertEqual(list(CP.without_rows(CP.ids([1, 2, 3]), [])), [1, 2, 3])
+
+    def test_ids_put_back(self):
+        # Undo of a delete: the records return to their places in id order
+        back = CP.with_ids(CP.ids([2, 5, 9, 40]), {1, 9, 7, 41})
+        self.assertIsInstance(back, array)
+        self.assertEqual(list(back), [1, 2, 5, 7, 9, 40, 41])
+        self.assertEqual(list(CP.with_ids(CP.ids(), [3, 1])), [1, 3])
+        self.assertTrue(CP.RowIndex(CP.ids([1, 4])).ascends())
+        self.assertFalse(CP.RowIndex(CP.ids([4, 1])).ascends())
+        idx = CP.RowIndex.of_ascending(back)
+        self.assertEqual(idx.row(7), 3)
+        self.assertIsNone(idx.row(6))
+
     def test_helpers(self):
         self.assertIsInstance(CP.ids([3, 1]), array)
         self.assertTrue(CP.ascending(CP.ids([1, 2, 5])))

@@ -2452,7 +2452,7 @@ class DataPlotPanel(QWidget):
             self.copy_image)
         export.addSeparator()
         export.addAction(icons.native(icons.CSV), "Plotted values as CSV…").triggered.connect(
-            self.export_csv)
+            lambda: self.export_csv())           # Qt's 'checked' is not a path
         self.export_btn = W.menu_square(m, icons.native(icons.EXPORT),
                                         "Export the plot: an image or its values", export)
         top.addWidget(self.export_btn)
@@ -2552,7 +2552,7 @@ class DataPlotPanel(QWidget):
         more.addAction(icons.native(icons.SAVE), "Save plot to file…").triggered.connect(
             self.save_to_file)
         more.addAction(icons.native(icons.OPEN), "Load plot from file…").triggered.connect(
-            self.load_from_file)
+            lambda: self.load_from_file())       # Qt's 'checked' is not a path
         self.more_btn = W.menu_square(m, icons.glyph("menu", self.theme.text),
                                       "More: rename, save or load a plot file", more)
         for b in (self.dup_btn, self.del_btn, self.up_btn, self.down_btn,
@@ -2892,7 +2892,7 @@ class DataPlotPanel(QWidget):
             menu.addAction(icons.native(icons.SAVE), "Save plot to file…").triggered.connect(
                 self.save_to_file)
         menu.addAction(icons.native(icons.OPEN), "Load plot from file…").triggered.connect(
-            self.load_from_file)
+            lambda: self.load_from_file())       # Qt's 'checked' is not a path
         menu.exec(self.plot_list.mapToGlobal(pos))
 
     def save_to_file(self):

@@ -149,7 +149,8 @@ class BrowseMixin:
         menu.addSeparator()
         menu.addAction(icons.native(icons.CONDITIONAL), "Conditional Formatting…"
                        ).triggered.connect(lambda: D.ConditionalFormatDialog(self).exec())
-        menu.addAction("Autosize All Columns").triggered.connect(self.autosize_columns)
+        menu.addAction("Autosize All Columns").triggered.connect(
+            lambda: self.autosize_columns())     # Qt's 'checked' is not columns
 
     # ------------------------------------------------------------------
     # scope
@@ -316,19 +317,21 @@ class BrowseMixin:
                                                     if hidden else ""))
         info.setEnabled(False)
         menu.addSeparator()
-        # the whole-layer variants only differ (and only show) while filtered
+        # Select All Features and Invert Selection: the whole layer, as in
+        # QGIS's attribute table; the shown records only have names of their
+        # own (and show only while the table is filtered)
         count = self.layer.featureCount()
         filtered = count < 0 or len(self.model.fids) < count
         menu.addAction(icons.native(icons.SELECT_ALL), "Select All Features"
-                       ).triggered.connect(self.select_all)
+                       ).triggered.connect(self.select_layer_all)
         if filtered:
-            menu.addAction(icons.native(icons.SELECT_ALL), "Select All Features (Whole Layer)"
-                           ).triggered.connect(self.select_layer_all)
+            menu.addAction(icons.native(icons.SELECT_ALL), "Select Shown Features"
+                           ).triggered.connect(self.select_all)
         menu.addAction(icons.native(icons.INVERT), "Invert Selection"
-                       ).triggered.connect(self.invert_selection)
+                       ).triggered.connect(self.invert_layer_selection)
         if filtered:
-            menu.addAction(icons.native(icons.INVERT), "Invert Selection (Whole Layer)"
-                           ).triggered.connect(self.invert_layer_selection)
+            menu.addAction(icons.native(icons.INVERT), "Invert Selection of Shown Features"
+                           ).triggered.connect(self.invert_selection)
         menu.addAction(icons.native(icons.DESELECT), "Deselect Features from All Layers"
                        ).triggered.connect(self.deselect_all_layers)
         menu.addSeparator()
@@ -508,7 +511,8 @@ class BrowseMixin:
         if columns:
             menu.addAction("Autosize This Column").triggered.connect(
                 lambda: self.autosize_columns([logical]))
-            menu.addAction("Autosize All Columns").triggered.connect(self.autosize_columns)
+            menu.addAction("Autosize All Columns").triggered.connect(
+            lambda: self.autosize_columns())     # Qt's 'checked' is not columns
             menu.addAction("Set Column Width…").triggered.connect(
                 lambda: self.set_column_width(logical))
         menu.addAction(f"Hide Column {name}" if columns else f"Hide Field {name}"

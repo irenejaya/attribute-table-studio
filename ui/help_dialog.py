@@ -95,13 +95,14 @@ the table shows its top, or the first selected feature. Filtering never changes
 the map selection. <b>Selected only</b> limits the table and the
 statistics to the selected features. <b>Zoom to selection</b> zooms the map;
 double-click a row to zoom to one feature. The icon left of <b>Select ▾</b>
-deselects the features of this layer. <b>Select ▾</b> adds <i>Select All
-Features</i> and <i>Invert Selection</i> (each also for the <i>Whole
-Layer</i> while the table is filtered), <i>Deselect Features from All
-Layers</i>, <i>Select Features by Expression…</i>, <i>Select Features by
-Value…</i> and pan / zoom to the selection; its first line says how many
-selected features are outside the current view. Menu entries that open a
-dialog end with "…".</p>
+deselects the features of this layer. <b>Select ▾</b> has, as QGIS's
+attribute table, <i>Select All Features</i> and <i>Invert Selection</i> (the
+whole layer, filtered or not), with <i>Select Shown Features</i> and
+<i>Invert Selection of Shown Features</i> while the table is filtered, then
+<i>Deselect Features from All Layers</i>, <i>Select Features by
+Expression…</i>, <i>Select Features by Value…</i> and pan / zoom to the
+selection; its first line says how many selected features are outside the
+current view. Menu entries that open a dialog end with "…".</p>
 <h4>View</h4>
 <ul>
 <li><b>View ▾</b> switches between <b>Table View</b>, <b>Form View</b>
@@ -278,6 +279,15 @@ rows (<b>Ctrl+C</b> the framed cell).
 <p><b>Ctrl+Home</b> / <b>Ctrl+End</b> jump to the first / last record and
 <b>Page Up</b> / <b>Page Down</b> move a page (click a cell first);
 right-click the scroll bar for <i>Top</i> and <i>Bottom</i>.</p>
+<p>QGIS's attribute table keys do the same here: <b>Ctrl+E</b> start / stop
+editing, <b>Ctrl+S</b> save edits, <b>Ctrl+Z</b> / <b>Ctrl+Shift+Z</b>
+undo / redo, <b>Del</b> delete the selected features, <b>Ctrl+X</b> / <b>Ctrl+V</b>
+cut / paste features, <b>Ctrl+A</b> select all features, <b>Ctrl+R</b>
+invert the selection, <b>Ctrl+Shift+A</b> deselect, <b>Ctrl+J</b> /
+<b>Ctrl+P</b> zoom / pan to the selection, <b>Ctrl+W</b> new field,
+<b>Ctrl+L</b> delete field, <b>Ctrl+I</b> field calculator. Docked, Ctrl+J,
+Ctrl+P and Ctrl+Shift+A are QGIS's main window's, as with QGIS's docked
+table.</p>
 <h4>Find and Replace</h4>
 <p>The magnifier left of the map filter, or <b>Ctrl+F</b>, opens the find
 bar at the top right of the rows; <b>Ctrl+H</b> (or its chevron) adds the

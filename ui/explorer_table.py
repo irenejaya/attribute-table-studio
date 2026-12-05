@@ -164,6 +164,45 @@ class FeatureTableModel(QAbstractTableModel):
         """How many of *fids* are shown."""
         return self._row_index().count(fids)
 
+    def remove_fids(self, fids):
+        """Take deleted features out of the table at once, as QGIS's
+        attribute table drops their rows (the rescan that follows only
+        confirms it; on millions of records it takes seconds).  Returns how
+        many rows went."""
+        if not fids or not len(self.fids):
+            return 0
+        index = self._row_index()
+        rows = index.rows(fids)
+        if not rows:
+            return 0
+        values = CP.without_rows(self.fids, rows)
+        new_index = index.without(rows, values)
+        gone = set(fids)
+        for fid in gone:
+            self._cache.pop(fid, None)
+            self.dirty.pop(fid, None)
+        self.added -= gone
+        for key in [k for k in self._style_cache if k[0] in gone]:
+            del self._style_cache[key]
+        self.set_fids(values, new_index)
+        return len(rows)
+
+    def in_id_order(self):
+        """The rows are in feature id order (ascending)."""
+        return self._row_index().ascends()
+
+    def insert_fids(self, fids):
+        """Features back in the layer (a delete undone) into a table in
+        feature id order, at once, in their places; returns how many rows
+        came (a table in another order waits for its rescan)."""
+        if not fids or not self.in_id_order():
+            return 0
+        values = CP.with_ids(self.fids, fids)
+        added = len(values) - len(self.fids)
+        if added > 0:
+            self.set_fids(values, CP.RowIndex.of_ascending(values))
+        return max(added, 0)
+
     def invalidate(self, fids=None):
         """Forget cached attributes (all, or of *fids*) and repaint."""
         if fids is None:

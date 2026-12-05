@@ -70,6 +70,7 @@ class EditingMixin:
         self._dirty_timer.setInterval(80)
         self._dirty_timer.timeout.connect(self._update_dirty)
         self._mutations = set()
+        self._returned = set()           # features back in the layer (Undo)
         self._mutation_timer = QTimer(self)
         self._mutation_timer.setSingleShot(True)
         self._mutation_timer.setInterval(0)
@@ -83,7 +84,7 @@ class EditingMixin:
         b.discard_btn.clicked.connect(lambda: self.edit.discard())
         b.undo_btn.clicked.connect(self.edit.undo)
         b.redo_btn.clicked.connect(self.edit.redo)
-        b.add_btn.clicked.connect(self.add_record_in_table)
+        b.add_btn.clicked.connect(self.add_record)
         b.add_table_action.triggered.connect(self.add_record_in_table)
         b.add_form_action.triggered.connect(self.add_record_with_form)
         b.delete_btn.clicked.connect(self.delete_selected)
@@ -175,10 +176,7 @@ class EditingMixin:
         self._tip(b.redo_btn, e.can_redo(), f"Redo: {e.undo_text(redo=True)}",
                   "Nothing to redo" if editing else "Start editing first")
         can_add = editing and e.capable(E.CAP_ADD)
-        geo = (" — a table record has no geometry (draw it on the map if you need "
-               "one)" if layer.isSpatial() else "")
-        self._tip(b.add_btn, can_add, f"Add a record in the table{geo}; the arrow "
-                  "also offers a form", self._why(editing, E.CAP_ADD, "add records"))
+        self._update_add_tip()
         self._update_selection_commands()
         self._tip(b.paste_btn, can_add,
                   "Paste features from the QGIS clipboard (fields matched by name)",
@@ -208,9 +206,9 @@ class EditingMixin:
                                                    or self._has_virtual_fields()),
                   "Delete a stored field (whole layer) or a virtual field",
                   self._why(editing, E.CAP_DELETE_FIELD, "delete fields"))
-        self._tip(b.reload_btn, not modified,
-                  "Reload the layer from its data source", "Save or discard the "
-                  "unsaved edits before reloading")
+        self._tip(b.reload_btn, not editing,
+                  "Reload the layer from its data source", "Stop editing first "
+                  "(as in QGIS's attribute table)")
         self.model.set_editing(editing, editable_cols)
         for view in self.table_views():
             view.set_editing(editing)
@@ -303,6 +301,7 @@ class EditingMixin:
     def _flush_mutations(self):
         if self._closing:
             return
+        self._return_rows()              # a delete undone: rows back at once
         fids, self._mutations = self._mutations, set()
         self.model.invalidate(None if None in fids else fids)
         self.runner.new_generation()
@@ -349,10 +348,37 @@ class EditingMixin:
     # ------------------------------------------------------------------
     # records
     # ------------------------------------------------------------------
+    def _update_add_tip(self):
+        """The Add button says what it does: what was used last (QGIS's own
+        setting), as QGIS's Add feature button shows it with its icon."""
+        b, e, layer = self.edit_bar, self.edit, self.layer
+        if layer is None:
+            return
+        editing = e.editing
+        if settings.last_add_method() == "attributeForm":
+            tip = "Add a record with the layer's form; the arrow also adds one in the table"
+        else:
+            geo = (" — a table record has no geometry (draw it on the map if you need "
+                   "one)" if layer.isSpatial() else "")
+            tip = f"Add a record in the table{geo}; the arrow also offers a form"
+        self._tip(b.add_btn, editing and e.capable(E.CAP_ADD), tip,
+                  self._why(editing, E.CAP_ADD, "add records"))
+
+    def add_record(self):
+        """The Add button: a record in the table or with the form, whichever
+        was used last here or in QGIS's attribute table (QGIS's own setting,
+        as its Add feature button does)."""
+        if settings.last_add_method() == "attributeForm":
+            self.add_record_with_form()
+        else:
+            self.add_record_in_table()
+
     def add_record_in_table(self):
         layer = self.layer
         if not (self.edit.editing and self.edit.capable(E.CAP_ADD)):
             return
+        settings.set_last_add_method("attributeTable")
+        self._update_add_tip()
         self.flush_editors()
         fid = OPS.add_feature_in_table(layer)
         if fid is None:
@@ -364,6 +390,8 @@ class EditingMixin:
         layer = self.layer
         if not (self.edit.editing and self.edit.capable(E.CAP_ADD)):
             return
+        settings.set_last_add_method("attributeForm")
+        self._update_add_tip()
         self.flush_editors()
         feat = QgsVectorLayerUtils.createFeature(layer, context=layer.createExpressionContext())
         before = set(OPS.edited_fids(layer))
@@ -401,24 +429,63 @@ class EditingMixin:
                                    "warning")
             return
         self.flush_editors()
+        # as QGIS's attribute table: related features (relations) ask once;
+        # otherwise QGIS's own confirmation, unless its "Don't show this
+        # message again" turned it off; relations cascade either way
         n, hidden = len(ids), self._selection_counts()[1]
-        cascade, extra = OPS.delete_impact(layer, ids)
-        text = (f"Delete <b>{n:,}</b> selected feature{'s' if n != 1 else ''} from "
-                f"<b>{layer.name()}</b>?")
-        if hidden:
-            text += f"<br>{hidden:,} of them are not shown in this view (filters or scope)."
-        if cascade:
-            text += (f"<br><br>Related records are deleted with them (relations): "
-                     f"{cascade}.")
-        text += "<br><br>This is one undo step and is not saved until you press Save edits."
-        if E.ask(self, "Delete features", text,
-                 [("delete", f"Delete {n:,}", "destructive"), ("cancel", "Cancel", "reject")],
-                 default="cancel", icon="warning") != "delete":
+        if not self._confirm_delete(ids, hidden):
             return
-        if OPS.delete_features(layer, ids):
+        if OPS.delete_features(layer, ids, "Features deleted"):
             self.status.set_status(f"Deleted {n:,} feature(s) (unsaved)", "success")
         else:
             self.status.set_status("The features could not be deleted", "error")
+
+    def _confirm_delete(self, ids, hidden=0, selected=True):
+        """QGIS's questions before a delete: the features on other layers a
+        relation deletes with them, else (*selected*: Delete Selected
+        Features) "n feature(s) are about to be deleted" with "Don't show this
+        message again".  True to go on."""
+        layer, n = self.layer, len(ids)
+        plural = "s" if n != 1 else ""
+        cascade, extra = OPS.delete_impact(layer, ids)
+        if cascade:
+            return E.ask(
+                self, f"Delete at least {extra:,} feature(s) on other layer(s)",
+                f"Delete {n:,} feature{plural} on layer \"{layer.name()}\", {cascade} as "
+                "well and all of its other descendants.<br>Delete these features?",
+                [("delete", f"Delete {n:,} Feature{plural}", "destructive"),
+                 ("cancel", "Cancel", "reject")], default="cancel", icon="question") == "delete"
+        if not selected or not settings.ask_to_delete_features():
+            return True
+        text = (f"<b>{n:,}</b> selected feature{plural} are about to be deleted. "
+                "Would you like to continue?")
+        if hidden:
+            text += f"<br>{hidden:,} of them are not shown in this view (filters or scope)."
+        choice, dont_ask = E.ask_check(
+            self, f"Delete {n:,} feature{plural} from layer \"{layer.name()}\"", text,
+            [("delete", f"Delete {n:,} Feature{plural}", "destructive"),
+             ("cancel", "Cancel", "reject")], "Don't show this message again",
+            default="cancel")
+        if choice != "delete":
+            return False
+        if dont_ask:
+            settings.set_ask_to_delete_features(False)
+        return True
+
+    def delete_feature(self, fid):
+        """A record's own Delete Feature (its right-click menu, editing), as
+        QGIS's attribute table: only related features ask first."""
+        e = self.edit
+        if fid is None or not (e.editing and e.capable(E.CAP_DELETE)):
+            return
+        self.flush_editors()
+        with quiet_gdal():
+            if not self._confirm_delete([fid], selected=False):
+                return
+            ok = OPS.delete_features(self.layer, [fid], "Feature deleted")
+        self.status.set_status("Deleted 1 feature (unsaved)" if ok
+                               else "The feature could not be deleted",
+                               "success" if ok else "error")
 
     def copy_features(self):
         # a slot of a button and a menu: nothing but self, so Qt's
@@ -537,7 +604,7 @@ class EditingMixin:
 
     def reload_layer(self):
         layer = self.layer
-        if layer is None or self.edit.modified():
+        if layer is None or self.edit.editing:
             return
         layer.reload()
         self._note_mutation()

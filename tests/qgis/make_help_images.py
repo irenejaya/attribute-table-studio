@@ -44,6 +44,8 @@ from sample_data import sample_parcels, sample_update  # noqa: E402
 
 E.ASK = lambda parent, title, text, choices, default=None, icon="question": \
     default or choices[0][0]
+E.ASK_CHECK = lambda parent, title, text, choices, check_text, default=None, icon="question": \
+    (default or choices[-1][0], False)
 
 RED = QColor("#d32f2f")
 PAD = 6                          # white around each part (more where a badge needs it)
