@@ -22,6 +22,7 @@ from qgis.PyQt.QtCore import QObject, pyqtSignal
 from qgis.core import QgsApplication, QgsTask
 
 from .compat import TASK_QUIET
+from .gdal_guard import quiet_gdal
 
 
 class JobCancelled(Exception):
@@ -49,7 +50,10 @@ class Job(QgsTask):
 
     def run(self):
         try:
-            self.result = self._fn(self)
+            # every background job reads past a broken GDAL error handler
+            # (see core.gdal_guard): exports, Compare, legend classes too
+            with quiet_gdal():
+                self.result = self._fn(self)
             return True
         except JobCancelled:
             self.cancelled = True
