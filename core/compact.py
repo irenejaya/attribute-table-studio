@@ -81,6 +81,38 @@ def sort_ids(values):
     return array("q", sorted(values))
 
 
+def without_rows(values, rows):
+    """*values* with the entries at the row numbers *rows* (any order)
+    taken out, compact; the order of the rest is kept."""
+    drop = sorted(set(rows))
+    a = view(values)
+    if a is not None:
+        return ids(np.delete(a, np.asarray(drop, dtype=np.int64)))
+    out = array("q", values)
+    for row in reversed(drop):
+        del out[row]
+    return out
+
+
+def with_ids(values, new):
+    """The ascending list *values* with the ids *new* put in their places
+    (ids already in it are skipped), compact and still ascending."""
+    a = view(values)
+    if a is not None:
+        q = np.unique(np.fromiter((int(f) for f in new), dtype=np.int64, count=len(new)))
+        pos = np.searchsorted(a, q)
+        inside = pos < len(a)
+        there = np.zeros(len(q), dtype=bool)
+        there[inside] = a[pos[inside]] == q[inside]
+        return ids(np.insert(a, pos[~there], q[~there]))
+    out = array("q", values)
+    for fid in sorted({int(f) for f in new}):
+        i = bisect.bisect_left(out, fid)
+        if i == len(out) or out[i] != fid:
+            out.insert(i, fid)
+    return out
+
+
 class RowIndex:
     """Rows of feature ids in a compact list, built when first needed."""
 
@@ -111,6 +143,39 @@ class RowIndex:
             self._rows = order
         else:
             self._dict = {f: i for i, f in enumerate(self.values)}
+
+    def without(self, rows, values):
+        """The index of *values*: this index's list with the row numbers
+        *rows* taken out (:func:`without_rows`), with no new sort (a sorted
+        table of millions of records loses a deleted record at once)."""
+        out = RowIndex(values)
+        if not self._ready:
+            return out
+        out._ready = True
+        out._ascending = self._ascending     # a part of an ascending list ascends
+        if self._ascending:
+            return out
+        if self._dict is not None:
+            out._dict = {f: i for i, f in enumerate(values)}
+            return out
+        gone = np.asarray(sorted(set(rows)), dtype=np.int64)
+        keep = ~np.isin(self._rows, gone)
+        kept = self._rows[keep]
+        out._keys = self._keys[keep]
+        out._rows = kept - np.searchsorted(gone, kept)     # rows above move up
+        return out
+
+    def ascends(self):
+        """True when the list is in feature id order (ascending)."""
+        self._build()
+        return self._ascending
+
+    @classmethod
+    def of_ascending(cls, values):
+        """The index of a list known to ascend (no check, no sort)."""
+        out = cls(values)
+        out._ready = True
+        return out
 
     def row(self, fid):
         """Row of *fid*, or None when it is not in the list."""

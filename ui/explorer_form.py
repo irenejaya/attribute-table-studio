@@ -224,13 +224,21 @@ class FormView(QWidget):
         keep = self.current
         self.list_model.set_fids(fids)
         self.count_label.setText(f"{len(fids):,} records in scope")
-        if keep is not None and keep in set(fids):
+        if keep is not None and self._shown(keep, fids):
             self.set_current(keep, flush=False)
         elif fids:
             self.set_current(fids[0], flush=False)
         else:
             self.current = None
             self.title.setText("No records in scope")
+
+    def _shown(self, fid, fids):
+        """*fid* is in *fids* (the table's list: its row index, not a set
+        of millions of records)."""
+        model = self.panel.model
+        if fids is model.fids:
+            return model.row_of(fid) is not None
+        return fid in set(fids)
 
     def flush(self, commit=True):
         """Write (or drop) the form's changes into the edit buffer."""

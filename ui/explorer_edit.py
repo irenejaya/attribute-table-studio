@@ -70,6 +70,40 @@ def ask(*args, **kwargs):
     return ASK(*args, **kwargs)
 
 
+def _ask_check_messagebox(parent, title, text, choices, check_text, default=None,
+                          icon="question"):
+    """As ask, with a tick box under the text (QGIS's "Don't show this
+    message again"): returns (chosen key, ticked)."""
+    from qgis.PyQt.QtWidgets import QCheckBox
+    box = QMessageBox(parent)
+    box.setWindowTitle(title)
+    box.setText(text)
+    box.setIcon({"question": QMessageBox.Icon.Question,
+                 "warning": QMessageBox.Icon.Warning}[icon])
+    roles = {"accept": QMessageBox.ButtonRole.AcceptRole,
+             "destructive": QMessageBox.ButtonRole.DestructiveRole,
+             "reject": QMessageBox.ButtonRole.RejectRole}
+    buttons, reject_key = {}, None
+    for key, label, role in choices:
+        btn = box.addButton(label, roles[role])
+        buttons[btn] = key
+        if role == "reject":
+            reject_key = key
+        if key == default:
+            box.setDefaultButton(btn)
+    check = QCheckBox(check_text)
+    box.setCheckBox(check)
+    box.exec()
+    return buttons.get(box.clickedButton(), reject_key), check.isChecked()
+
+
+ASK_CHECK = _ask_check_messagebox
+
+
+def ask_check(*args, **kwargs):
+    return ASK_CHECK(*args, **kwargs)
+
+
 class EditController(QObject):
     """Edit state of the Explorer's layer (shared with every QGIS view)."""
 

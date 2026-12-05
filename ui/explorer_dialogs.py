@@ -17,7 +17,7 @@ from qgis.PyQt.QtWidgets import (
     QSpinBox, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
 )
 from qgis.core import (
-    Qgis, QgsFeature, QgsFeatureRequest, QgsField,
+    Qgis, QgsExpression, QgsFeature, QgsFeatureRequest, QgsField,
     QgsStoredExpression,
 )
 from qgis.gui import (
@@ -229,6 +229,8 @@ class NewFieldDialog(_Dialog):
                 E.ask(self, "New field", f"{name} could not be added to the layer.",
                       [("ok", "OK", "accept")], icon="warning")
                 return
+            if not layer.displayExpression():      # as QGIS's New field does
+                layer.setDisplayExpression(QgsExpression.quotedColumnRef(name))
             self.panel.status.set_status(f"Field {name} added (unsaved — Save edits writes it)",
                                          "success")
         else:
@@ -308,6 +310,10 @@ class DeleteFieldDialog(_Dialog):
             return
         virtual = [i for i in idxs if fields.fieldOrigin(i) == Qgis.FieldOrigin.Expression]
         stored = [i for i in idxs if i not in virtual]
+        # as QGIS's Delete field: a display expression that is one of these
+        # fields becomes the first field left
+        shown = QgsExpression.expressionToLayerFieldIndex(layer.displayExpression(), layer)
+        display_goes = shown in idxs
         for i in sorted(virtual, reverse=True):
             layer.removeExpressionField(i)
         if stored:
@@ -320,6 +326,10 @@ class DeleteFieldDialog(_Dialog):
                 E.ask(self, "Delete field", "The data source refused to delete the field(s).",
                       [("ok", "OK", "accept")], icon="warning")
                 return
+        if display_goes:
+            left = layer.fields()
+            layer.setDisplayExpression(QgsExpression.quotedColumnRef(left.at(0).name())
+                                       if left.count() else "")
         self.panel.status.set_status(
             f"Deleted {', '.join(names)}" + (" (unsaved — Save edits writes it)"
                                               if stored else ""), "success")

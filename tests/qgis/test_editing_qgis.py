@@ -50,6 +50,9 @@ class Asker:
 
 ASK = Asker()
 E.ASK = ASK
+# a prompt with "Don't show this message again": the same scripted answers, box not ticked
+E.ASK_CHECK = lambda parent, title, text, choices, check_text, default=None, icon="question": \
+    (ASK(parent, title, text, choices, default, icon), False)
 
 
 def idle(panel):
@@ -309,6 +312,108 @@ class EditingTests(unittest.TestCase):
         self.assertTrue(self.layer.getFeature(cut_fid).isValid())
         p.paste_features()                                  # pastes the cut feature
         self.assertEqual(self.layer.featureCount(), n + 3)
+
+    def test_07b_clipboard_and_delete_buttons_clicked(self):
+        """Copy, Paste, Cut and Delete as a person clicks them: a button sends
+        'checked' with its click, which a slot must not choke on."""
+        import traceback
+        p, b = self.panel, self.panel.edit_bar
+        errors = []
+        hook = sys.excepthook
+        sys.excepthook = lambda t, v, tb: errors.append(
+            "".join(traceback.format_exception(t, v, tb)))
+        try:
+            self.start()
+            n = self.layer.featureCount()
+            self.layer.selectByIds(list(p.model.fids[:2]))
+            H.settle(0.1)
+            b.copy_btn.click()
+            self.assertEqual(len(H.FakeIface.clipboard), 2)
+            b.paste_btn.click()
+            self.assertEqual(self.layer.featureCount(), n + 2)
+            cut = p.model.fids[2]
+            self.layer.selectByIds([cut])
+            H.settle(0.1)
+            b.cut_btn.click()
+            self.assertFalse(self.layer.getFeature(cut).isValid())
+            self.assertEqual(self.layer.featureCount(), n + 1)
+            gone = p.model.fids[3]
+            self.layer.selectByIds([gone])
+            H.settle(0.1)
+            ASK.answers = ["delete"]
+            b.delete_btn.click()
+            self.assertFalse(self.layer.getFeature(gone).isValid())
+            self.assertEqual(self.layer.featureCount(), n)
+        finally:
+            sys.excepthook = hook
+        self.assertEqual(errors, [], "\n".join(errors[:2]))
+
+    def test_07c_delete_undo_redo_follow_at_once(self):
+        """Delete, Undo and Redo as clicked, as QGIS's attribute table: the
+        rows leave and come back at once (not after the rescan, which takes
+        seconds on millions of records), the selected count and the buttons
+        follow the layer, and a sorted table keeps its order."""
+        p, b, layer = self.panel, self.panel.edit_bar, self.layer
+        self.start()
+        n = layer.featureCount()
+        gone = list(p.model.fids[:3])
+        layer.selectByIds(gone)
+        H.settle(0.1)
+        self.assertTrue(b.delete_btn.isEnabled())
+        ASK.answers = ["delete"]
+        b.delete_btn.click()
+        self.assertEqual(layer.featureCount(), n - 3)
+        self.assertEqual(p.model.rowCount(), n - 3)          # at once
+        self.assertTrue(all(p.model.row_of(f) is None for f in gone))
+        # QGIS drops deleted features from the selection without its
+        # selection signal: the count and the Delete button follow anyway
+        self.assertEqual(p.model.selected, set())
+        H.settle(0.15)
+        self.assertFalse(b.delete_btn.isEnabled())
+        self.assertIn("  0 selected", p.status.message.fullText())
+        self.assertTrue(b.undo_btn.isEnabled())
+        b.undo_btn.click()
+        H.pump()
+        self.assertEqual(layer.featureCount(), n)
+        self.assertEqual(p.model.rowCount(), n)              # back at once
+        self.assertEqual(list(p.model.fids[:3]), gone)
+        H.settle(0.15)
+        self.assertTrue(b.redo_btn.isEnabled())
+        b.redo_btn.click()
+        H.pump()
+        self.assertEqual(p.model.rowCount(), n - 3)
+        settle(p)                                            # the rescan agrees
+        self.assertEqual(p.model.rowCount(), n - 3)
+        self.assertTrue(all(p.model.row_of(f) is None for f in gone))
+        b.undo_btn.click()
+        settle(p)
+        self.assertEqual(list(p.model.fids[:3]), gone)
+        # a sorted table: the rows leave at once in place; Undo's rows are
+        # placed by the rescan
+        p.sort_by(self.fl, True)
+        settle(p)
+        order = list(p.model.fids)
+        layer.selectByIds(order[5:7])
+        H.settle(0.1)
+        ASK.answers = ["delete"]
+        b.delete_btn.click()
+        self.assertEqual(list(p.model.fids), order[:5] + order[7:])
+        self.assertEqual(p.model.row_of(order[9]), 7)
+        H.settle(0.15)
+        b.undo_btn.click()
+        settle(p)
+        self.assertEqual(list(p.model.fids), order)
+        # the Transposed View follows the same rows
+        p.set_view("transposed")
+        H.settle(0.2)
+        layer.selectByIds(order[:1])
+        H.settle(0.1)
+        ASK.answers = ["delete"]
+        b.delete_btn.click()
+        tv = p._transposed_view()
+        self.assertEqual(tv.model().columnCount(), len(order) - 1)
+        p.set_view("table")
+        H.settle(0.1)
 
     def test_08_new_and_delete_fields(self):
         p = self.panel
@@ -800,25 +905,39 @@ class EditingTests(unittest.TestCase):
                      "Deselect Features from All Layers", "Select Features by Expression…",
                      "Select Features by Value…", "Pan to Selection", "Zoom to Selection"):
             self.assertIn(text, shown)
-        # the whole-layer variants only differ - and only show - while the
-        # table is filtered
-        self.assertNotIn("Invert Selection (Whole Layer)", shown)
-        self.assertNotIn("Select All Features (Whole Layer)", shown)
+        # as QGIS's attribute table: Select All Features and Invert Selection
+        # act on the whole layer; the shown-records variants only show (and
+        # only differ) while the table is filtered
+        self.assertNotIn("Select Shown Features", shown)
+        self.assertNotIn("Invert Selection of Shown Features", shown)
         p.header.cells[self.lu].set_filter(
             FL.ColumnFilter("LAND_USE", F.TEXT, "eq", "RESIDENTIAL"))
         p.refresh()
         settle(p)
         shown = menu_texts()
-        self.assertIn("Invert Selection (Whole Layer)", shown)
-        self.assertIn("Select All Features (Whole Layer)", shown)
+        self.assertIn("Select Shown Features", shown)
+        self.assertIn("Invert Selection of Shown Features", shown)
         filtered = sorted(p.model.fids)
+        self.assertLess(len(filtered), layer.featureCount())
+
+        def trigger(text):
+            p.select_menu.aboutToShow.emit()
+            act = next(a for a in p.select_menu.actions() if a.text() == text)
+            act.trigger()                 # as clicked: 'checked' comes along
+            H.settle(0.1)
+
+        trigger("Select All Features")
+        self.assertEqual(layer.selectedFeatureCount(), layer.featureCount())
+        p.deselect_all()
+        trigger("Select Shown Features")
+        self.assertEqual(set(layer.selectedFeatureIds()), set(filtered))
         layer.selectByIds(filtered[:2])
         H.settle(0.1)
-        p.invert_selection()
+        trigger("Invert Selection of Shown Features")
         self.assertEqual(set(layer.selectedFeatureIds()), set(filtered[2:]))
         layer.selectByIds(filtered[:2])
         H.settle(0.1)
-        p.invert_layer_selection()
+        trigger("Invert Selection")
         self.assertEqual(layer.selectedFeatureCount(), layer.featureCount() - 2)
         p.deselect_all()
         p.clear_filters()

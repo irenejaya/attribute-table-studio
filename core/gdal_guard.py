@@ -18,6 +18,7 @@ reads for its own reports.
 """
 
 import functools
+import logging
 from contextlib import contextmanager
 
 try:
@@ -42,14 +43,28 @@ def quiet_gdal():
         if pushed:
             try:
                 gdal.PopErrorHandler()
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001  (said, never raised)
+                _note_pop_failure(exc)
+
+
+def _note_pop_failure(exc):
+    """GDAL could not take the quiet handler off again (not seen in
+    practice): QGIS's message log says so (Python's log without QGIS)."""
+    text = f"GDAL's quiet error handler could not be taken off: {exc}"
+    try:
+        from qgis.core import Qgis, QgsMessageLog
+    except ImportError:
+        logging.getLogger(__name__).warning(text)
+        return
+    QgsMessageLog.logMessage(text, "Attribute Table Studio", Qgis.MessageLevel.Warning)
 
 
 def shielded(fn):
     """*fn* runs with GDAL's quiet error handler (see :func:`quiet_gdal`):
-    for the plugin's own steps that read the layer (a cell's editor, its
-    constraint check, writing a value, copy, cut, paste, delete)."""
+    for methods Qt calls with fixed arguments (a cell's editor, its
+    constraint check, writing a value).  Never for a signal's slot: the
+    wrapper takes any arguments, so PyQt would pass on a signal's extra ones
+    (a button's 'checked') that the method does not take."""
     @functools.wraps(fn)
     def run(*args, **kwargs):
         with quiet_gdal():

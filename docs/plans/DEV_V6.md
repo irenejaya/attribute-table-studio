@@ -173,3 +173,21 @@ the last record 0.06 s, 40 jumps across 0.77 / 0.99 s, a filter typed in
 its box 2.0 / 2.3 s, a sort 0.23 / 0.26 s; QGIS never paused for more than
 98 / 149 ms (the longest while the cleared filter reads every record, as in
 the table).
+
+## Round 2: every button as QGIS's attribute table
+
+Asked after the Delete button's error: every button must do what it is
+supposed to and not contradict QGIS's attribute table; Undo, Redo and
+Delete first. Found by clicking each button the way a person does
+(`tests/qgis/test_buttons_qgis.py`) and on 1 and 10 million records:
+
+- Delete left the rows in the table until it was read again (11 s on 10
+  million records) and kept counting the deleted features as selected; Undo
+  and Redo waited the same. Now the rows leave and return at once (0.15 to
+  0.4 s on 10 million), with no new sort: the row index drops the deleted
+  rows in place (`core/compact.py`, unit tested with and without numpy).
+- Autosize All Columns raised an error and Plotted values as CSV did
+  nothing (Qt's `checked` taken as an argument); `tests/test_slots.py`
+  now reads the code for any such connection.
+- The QGIS parity changes and the deliberate differences are in
+  [QGIS_PARITY.md](QGIS_PARITY.md).

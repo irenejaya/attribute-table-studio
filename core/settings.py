@@ -57,3 +57,36 @@ def raw(key, default=None):
 
 def set_raw(key, val):
     QgsSettings().setValue(_key(key), val)
+
+
+# ---- QGIS's own settings, shared with QGIS's attribute table -------------
+def _app_section():
+    section = getattr(QgsSettings, "Section", QgsSettings)
+    return getattr(section, "App")
+
+
+def ask_to_delete_features():
+    """QGIS's "Delete n feature(s)" confirmation is on (QGIS's own
+    askToDeleteFeatures setting, App section; its "Don't show this message
+    again" turns it off)."""
+    value = QgsSettings().value("askToDeleteFeatures", True, section=_app_section())
+    return str(value).lower() not in ("false", "0")
+
+
+def set_ask_to_delete_features(on):
+    QgsSettings().setValue("askToDeleteFeatures", bool(on), section=_app_section())
+
+
+QGIS_ADD_METHOD = "/qgis/attributeTableLastAddFeatureMethod"   # QGIS's own key
+
+
+def last_add_method():
+    """How QGIS's attribute table last added a feature: "attributeTable"
+    (a row) or "attributeForm" (the form); its Add button repeats it."""
+    value = QgsSettings().value(QGIS_ADD_METHOD, "attributeTable")
+    return "attributeForm" if value == "attributeForm" else "attributeTable"
+
+
+def set_last_add_method(method):
+    QgsSettings().setValue(QGIS_ADD_METHOD, method)
+

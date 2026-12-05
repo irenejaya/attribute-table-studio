@@ -177,10 +177,16 @@ by the records shown in the table when that is different: **9,434 (484)**.
   by Form…*, *Case-Sensitive Text Filters*, *Move Selection to Top*, *Sort by
   Expression…*, *Conditional Formatting…*, *Autosize All Columns*. Column
   filters always apply on top of the scope.
-- **Select ▾**: *Select All Features*, *Invert Selection* (each also for the
-  *Whole Layer* while the table is filtered), *Deselect Features from All
-  Layers*, *Select Features by Expression…*, *Select Features by Value…*,
-  *Pan to Selection*, *Zoom to Selection*.
+- **Select ▾**: as QGIS's attribute table, *Select All Features* and *Invert
+  Selection* act on the whole layer; *Select Shown Features* and *Invert
+  Selection of Shown Features* show while the table is filtered; then
+  *Deselect Features from All Layers*, *Select Features by Expression…*,
+  *Select Features by Value…*, *Pan to Selection*, *Zoom to Selection*.
+- QGIS's attribute table keys do the same: *Ctrl+E* editing, *Ctrl+S* save,
+  *Ctrl+Z* / *Ctrl+Shift+Z* undo / redo, *Del* delete selected, *Ctrl+X* / *Ctrl+V*
+  cut / paste, *Ctrl+A* select all, *Ctrl+R* invert, *Ctrl+Shift+A* deselect,
+  *Ctrl+J* / *Ctrl+P* zoom / pan to the selection, *Ctrl+W* new field,
+  *Ctrl+L* delete field, *Ctrl+I* field calculator.
 
 ### Visualize Statistics
 

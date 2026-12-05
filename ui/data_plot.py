@@ -46,7 +46,7 @@ import numpy as np
 from ..core import export as X
 from ..core import fields as F
 from ..core import plots as P
-from ..core.compat import SELECT_ADD, SELECT_SET, VECTOR_LAYER_FILTER
+from ..core.compat import MSG_INFO, SELECT_ADD, SELECT_SET, VECTOR_LAYER_FILTER
 from ..core.jobs import JobRunner
 from ..core.scan import ScanSpec
 from . import icons
@@ -329,8 +329,10 @@ class SymbologyClasses:
     def stop(self):
         try:
             self.renderer.stopRender(self.ctx)
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001  (the classes are read; only the tidy-up failed)
+            QgsMessageLog.logMessage(
+                f"Data Plot: the layer's renderer did not stop cleanly ({exc})",
+                LOG_TAG, MSG_INFO)
 
 
 # ============================================================================
@@ -2450,7 +2452,7 @@ class DataPlotPanel(QWidget):
             self.copy_image)
         export.addSeparator()
         export.addAction(icons.native(icons.CSV), "Plotted values as CSV…").triggered.connect(
-            self.export_csv)
+            lambda: self.export_csv())           # Qt's 'checked' is not a path
         self.export_btn = W.menu_square(m, icons.native(icons.EXPORT),
                                         "Export the plot: an image or its values", export)
         top.addWidget(self.export_btn)
@@ -2550,7 +2552,7 @@ class DataPlotPanel(QWidget):
         more.addAction(icons.native(icons.SAVE), "Save plot to file…").triggered.connect(
             self.save_to_file)
         more.addAction(icons.native(icons.OPEN), "Load plot from file…").triggered.connect(
-            self.load_from_file)
+            lambda: self.load_from_file())       # Qt's 'checked' is not a path
         self.more_btn = W.menu_square(m, icons.glyph("menu", self.theme.text),
                                       "More: rename, save or load a plot file", more)
         for b in (self.dup_btn, self.del_btn, self.up_btn, self.down_btn,
@@ -2890,7 +2892,7 @@ class DataPlotPanel(QWidget):
             menu.addAction(icons.native(icons.SAVE), "Save plot to file…").triggered.connect(
                 self.save_to_file)
         menu.addAction(icons.native(icons.OPEN), "Load plot from file…").triggered.connect(
-            self.load_from_file)
+            lambda: self.load_from_file())       # Qt's 'checked' is not a path
         menu.exec(self.plot_list.mapToGlobal(pos))
 
     def save_to_file(self):
@@ -3231,10 +3233,12 @@ class DataPlotPanel(QWidget):
         try:
             xform = QgsCoordinateTransform(settings.destinationCrs(), self.layer.crs(),
                                            QgsProject.instance())
-            rect = xform.transformBoundingBox(rect)
-        except Exception:
-            pass
-        return rect
+            return xform.transformBoundingBox(rect)
+        except Exception as exc:  # noqa: BLE001  (the extent as it is)
+            QgsMessageLog.logMessage(
+                f"Data Plot: the map extent could not be transformed to the layer's "
+                f"CRS ({exc}); it is used as it is", LOG_TAG, MSG_INFO)
+            return rect
 
     def _scope_spec(self):
         """(ScanSpec, scope key) of the records chosen, or (None, reason)."""

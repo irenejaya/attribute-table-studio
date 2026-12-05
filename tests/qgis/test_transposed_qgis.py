@@ -37,6 +37,8 @@ for _name in ("information", "warning", "critical"):
     setattr(QMessageBox, _name, staticmethod(lambda *a, **k: None))
 E.ASK = lambda parent, title, text, choices, default=None, icon="question": \
     default or choices[-1][0]
+E.ASK_CHECK = lambda parent, title, text, choices, check_text, default=None, icon="question": \
+    (default or choices[-1][0], False)
 
 
 def idle(panel):
