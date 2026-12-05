@@ -46,7 +46,7 @@ import numpy as np
 from ..core import export as X
 from ..core import fields as F
 from ..core import plots as P
-from ..core.compat import SELECT_ADD, SELECT_SET, VECTOR_LAYER_FILTER
+from ..core.compat import MSG_INFO, SELECT_ADD, SELECT_SET, VECTOR_LAYER_FILTER
 from ..core.jobs import JobRunner
 from ..core.scan import ScanSpec
 from . import icons
@@ -329,8 +329,10 @@ class SymbologyClasses:
     def stop(self):
         try:
             self.renderer.stopRender(self.ctx)
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001  (the classes are read; only the tidy-up failed)
+            QgsMessageLog.logMessage(
+                f"Data Plot: the layer's renderer did not stop cleanly ({exc})",
+                LOG_TAG, MSG_INFO)
 
 
 # ============================================================================
@@ -3231,10 +3233,12 @@ class DataPlotPanel(QWidget):
         try:
             xform = QgsCoordinateTransform(settings.destinationCrs(), self.layer.crs(),
                                            QgsProject.instance())
-            rect = xform.transformBoundingBox(rect)
-        except Exception:
-            pass
-        return rect
+            return xform.transformBoundingBox(rect)
+        except Exception as exc:  # noqa: BLE001  (the extent as it is)
+            QgsMessageLog.logMessage(
+                f"Data Plot: the map extent could not be transformed to the layer's "
+                f"CRS ({exc}); it is used as it is", LOG_TAG, MSG_INFO)
+            return rect
 
     def _scope_spec(self):
         """(ScanSpec, scope key) of the records chosen, or (None, reason)."""

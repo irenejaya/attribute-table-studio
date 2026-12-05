@@ -27,6 +27,7 @@ ends trimmed.
 
 import datetime
 import copy
+import logging
 import math
 from array import array
 
@@ -2112,8 +2113,9 @@ def boxcox_lambda(v):
     if sp is not None:
         try:
             return float(sp[1].boxcox_normmax(v, method="mle"))
-        except Exception:                      # pragma: no cover - fall back
-            pass
+        except Exception as exc:               # pragma: no cover - the estimate below
+            logging.getLogger(__name__).info(
+                "SciPy's Box-Cox estimate failed (%s); the plugin's own is used", exc)
     logs = np.log(v)
     s_log = float(logs.sum())
     n = len(v)
