@@ -61,8 +61,10 @@ def _note_pop_failure(exc):
 
 def shielded(fn):
     """*fn* runs with GDAL's quiet error handler (see :func:`quiet_gdal`):
-    for the plugin's own steps that read the layer (a cell's editor, its
-    constraint check, writing a value, copy, cut, paste, delete)."""
+    for methods Qt calls with fixed arguments (a cell's editor, its
+    constraint check, writing a value).  Never for a signal's slot: the
+    wrapper takes any arguments, so PyQt would pass on a signal's extra ones
+    (a button's 'checked') that the method does not take."""
     @functools.wraps(fn)
     def run(*args, **kwargs):
         with quiet_gdal():

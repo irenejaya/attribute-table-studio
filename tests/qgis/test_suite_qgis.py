@@ -110,6 +110,27 @@ class SuiteTests(unittest.TestCase):
         missing = sorted(n for n in used if not hasattr(QgisInterface, n))
         self.assertEqual(missing, [])
 
+    def test_00b_shielded_methods_are_not_slots(self):
+        """A method wrapped by gdal_guard.shielded takes any arguments, so a
+        signal connected to it would pass on its extra ones (a button's
+        'checked'): none is connected to a signal."""
+        import re
+        root = H.ROOT
+        sources = {}
+        for folder in ("core", "ui"):
+            base = os.path.join(root, folder)
+            for name in os.listdir(base):
+                if name.endswith(".py"):
+                    with open(os.path.join(base, name), encoding="utf-8") as fh:
+                        sources[name] = fh.read()
+        shielded = set()
+        for text in sources.values():
+            shielded |= set(re.findall(r"@shielded\s+def (\w+)", text))
+        self.assertIn("setData", shielded)
+        connected = sorted({(name, m) for name, text in sources.items() for m in shielded
+                            if re.search(r"\.connect\(\s*self\." + m + r"\b", text)})
+        self.assertEqual(connected, [])
+
     def test_01_toolbar_menu_shortcuts(self):
         tb = self.plugin.toolbar
         texts = [a.text() for a in tb.actions()]

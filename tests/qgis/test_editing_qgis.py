@@ -310,6 +310,41 @@ class EditingTests(unittest.TestCase):
         p.paste_features()                                  # pastes the cut feature
         self.assertEqual(self.layer.featureCount(), n + 3)
 
+    def test_07b_clipboard_and_delete_buttons_clicked(self):
+        """Copy, Paste, Cut and Delete as a person clicks them: a button sends
+        'checked' with its click, which a slot must not choke on."""
+        import traceback
+        p, b = self.panel, self.panel.edit_bar
+        errors = []
+        hook = sys.excepthook
+        sys.excepthook = lambda t, v, tb: errors.append(
+            "".join(traceback.format_exception(t, v, tb)))
+        try:
+            self.start()
+            n = self.layer.featureCount()
+            self.layer.selectByIds(list(p.model.fids[:2]))
+            H.settle(0.1)
+            b.copy_btn.click()
+            self.assertEqual(len(H.FakeIface.clipboard), 2)
+            b.paste_btn.click()
+            self.assertEqual(self.layer.featureCount(), n + 2)
+            cut = p.model.fids[2]
+            self.layer.selectByIds([cut])
+            H.settle(0.1)
+            b.cut_btn.click()
+            self.assertFalse(self.layer.getFeature(cut).isValid())
+            self.assertEqual(self.layer.featureCount(), n + 1)
+            gone = p.model.fids[3]
+            self.layer.selectByIds([gone])
+            H.settle(0.1)
+            ASK.answers = ["delete"]
+            b.delete_btn.click()
+            self.assertFalse(self.layer.getFeature(gone).isValid())
+            self.assertEqual(self.layer.featureCount(), n)
+        finally:
+            sys.excepthook = hook
+        self.assertEqual(errors, [], "\n".join(errors[:2]))
+
     def test_08_new_and_delete_fields(self):
         p = self.panel
         cells = p.header.cells

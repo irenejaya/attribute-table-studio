@@ -23,7 +23,7 @@ from qgis.gui import (
 
 from ..core import fields as F
 from ..core import settings
-from ..core.gdal_guard import shielded
+from ..core.gdal_guard import quiet_gdal
 from . import explorer_dialogs as D
 from . import explorer_edit as E
 from . import explorer_ops as OPS
@@ -384,8 +384,13 @@ class EditingMixin:
             "match the active filters are not shown.", "success",
             action=("Show edited and new", lambda: self.set_view_scope("edited")))
 
-    @shielded
     def delete_selected(self):
+        # a slot of a button and a menu: nothing but self, so Qt's
+        # 'checked' is not passed on; GDAL's quiet handler inside
+        with quiet_gdal():
+            return self._delete_selected()
+
+    def _delete_selected(self):
         layer = self.layer
         e = self.edit
         if not (e.editing and e.capable(E.CAP_DELETE)):
@@ -415,8 +420,13 @@ class EditingMixin:
         else:
             self.status.set_status("The features could not be deleted", "error")
 
-    @shielded
     def copy_features(self):
+        # a slot of a button and a menu: nothing but self, so Qt's
+        # 'checked' is not passed on; GDAL's quiet handler inside
+        with quiet_gdal():
+            return self._copy_features()
+
+    def _copy_features(self):
         if not self.layer.selectedFeatureCount():
             return
         self.iface.copySelectionToClipboard(self.layer)
@@ -425,8 +435,13 @@ class EditingMixin:
             f"Copied {n:,} feature(s) to the QGIS clipboard"
             + (f" ({hidden:,} not shown)" if hidden else ""), "success")
 
-    @shielded
     def cut_features(self):
+        # a slot of a button and a menu: nothing but self, so Qt's
+        # 'checked' is not passed on; GDAL's quiet handler inside
+        with quiet_gdal():
+            return self._cut_features()
+
+    def _cut_features(self):
         """Cut, as QGIS's Cut Features does it: the selected features go to
         the QGIS clipboard, then are deleted as one undo step (QGIS's Python
         interface has Copy and Paste but no Cut)."""
@@ -445,8 +460,13 @@ class EditingMixin:
             self.status.set_status("The features were copied to the QGIS clipboard but "
                                    "could not be deleted", "error")
 
-    @shielded
     def paste_features(self):
+        # a slot of a button and a menu: nothing but self, so Qt's
+        # 'checked' is not passed on; GDAL's quiet handler inside
+        with quiet_gdal():
+            return self._paste_features()
+
+    def _paste_features(self):
         e = self.edit
         if not (e.editing and e.capable(E.CAP_ADD)):
             return
