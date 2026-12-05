@@ -40,13 +40,14 @@ from qgis.PyQt.QtWidgets import (
 from qgis.core import (
     QgsApplication, QgsConditionalStyle, QgsExpressionContext,
     QgsExpressionContextUtils, QgsFeature, QgsFeatureRequest,
-    QgsFieldConstraints, QgsVectorLayerUtils,
+    QgsFieldConstraints, QgsMessageLog, QgsVectorLayerUtils,
 )
 from qgis.gui import QgsGui
 
 from ..core import compact as CP
 from ..core import fields as F
-from ..core.compat import NO_GEOMETRY, enum_int
+from ..core.compat import MSG_WARNING, NO_GEOMETRY, enum_int
+from ..core.gdal_guard import quiet_gdal, shielded
 
 _ALIGN_LEFT = enum_int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
 _ALIGN_RIGHT = enum_int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -55,6 +56,21 @@ _ALIGN_RIGHT = enum_int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCen
 COPY_ROWS_KEY = QKeySequence("Ctrl+Shift+C")   # Ctrl+C copies the framed cell
 _HARD = QgsFieldConstraints.ConstraintStrength.ConstraintStrengthHard
 _SOFT = QgsFieldConstraints.ConstraintStrength.ConstraintStrengthSoft
+
+
+_LAST_READ_NOTE = [0.0]
+
+
+def _read_failed(exc):
+    """A read of records failed (QGIS's message log, at most once a minute)."""
+    import time
+    now = time.monotonic()
+    if now - _LAST_READ_NOTE[0] < 60:
+        return
+    _LAST_READ_NOTE[0] = now
+    QgsMessageLog.logMessage(
+        f"Attribute Explorer could not read some records (they are read again when "
+        f"shown): {exc}", "Attribute Table Studio", MSG_WARNING)
 
 
 class FeatureTableModel(QAbstractTableModel):
@@ -179,6 +195,8 @@ class FeatureTableModel(QAbstractTableModel):
         return attrs[col] if attrs is not None and col < len(attrs) else None
 
     def display_text(self, row, col):
+        if self.attributes(row) is None:         # could not be read: blank, read again later
+            return ""
         value = self.raw_value(row, col)
         if F.is_null(value):
             return self._null_text
@@ -195,10 +213,15 @@ class FeatureTableModel(QAbstractTableModel):
         req = QgsFeatureRequest().setFilterFids(chunk)
         req.setFlags(NO_GEOMETRY)
         got = set()
-        for feat in self.layer.getFeatures(req):
-            fid = feat.id()
-            self._cache[fid] = feat.attributes()
-            got.add(fid)
+        try:
+            with quiet_gdal():
+                for feat in self.layer.getFeatures(req):
+                    fid = feat.id()
+                    self._cache[fid] = feat.attributes()
+                    got.add(fid)
+        except Exception as exc:  # noqa: BLE001  (a failed read never breaks the table)
+            _read_failed(exc)
+            return                       # those not read are read again when shown
         blank = [None] * len(self.fields)
         for fid in chunk:
             if fid not in got:           # deleted since the scan
@@ -272,6 +295,7 @@ class FeatureTableModel(QAbstractTableModel):
     def is_dirty(self, fid, col):
         return fid in self.added or col in self.dirty.get(fid, ())
 
+    @shielded
     def validate(self, fid, col, value):
         """(hard problems, soft problems) of writing *value* (texts, '' when
         fine), checked with the field's QGIS constraints."""
@@ -285,6 +309,7 @@ class FeatureTableModel(QAbstractTableModel):
         return ("; ".join(hard) if not hard_ok else ""), \
             ("; ".join(soft) if not soft_ok else "")
 
+    @shielded
     def setData(self, index, value, role=Qt.ItemDataRole.EditRole):
         if role != Qt.ItemDataRole.EditRole or not index.isValid():
             return False
@@ -294,10 +319,11 @@ class FeatureTableModel(QAbstractTableModel):
         fid = self.fids[row]
         layer = self.layer
         name = self.fields[col].name()
-        old = self.raw_value(row, col)
-        if (F.is_null(old) and F.is_null(value)) or (
+        known = self.attributes(row) is not None
+        old = self.raw_value(row, col) if known else None
+        if known and ((F.is_null(old) and F.is_null(value)) or (
                 not F.is_null(old) and not F.is_null(value) and old == value
-                and type(old) is type(value)):
+                and type(old) is type(value))):
             return True
         hard, soft = self.validate(fid, col, value)
         if hard:
@@ -305,7 +331,9 @@ class FeatureTableModel(QAbstractTableModel):
             return False
         layer.beginEditCommand(f"Attribute Explorer: {name} changed")
         try:
-            ok = layer.changeAttributeValue(fid, col, value, old)
+            # an old value that could not be read: QGIS looks it up itself
+            ok = layer.changeAttributeValue(fid, col, value, old) if known \
+                else layer.changeAttributeValue(fid, col, value)
         except Exception:
             ok = False
         if ok:
@@ -467,6 +495,7 @@ class RowDelegate(QStyledItemDelegate):
     # ------------------------------------------------------------------
     # editors: the field's configured QGIS widget
     # ------------------------------------------------------------------
+    @shielded
     def createEditor(self, parent, option, index):
         model = index.model()
         layer = model.layer
@@ -491,6 +520,7 @@ class RowDelegate(QStyledItemDelegate):
         if entry is not None:
             entry[0].deleteLater()       # owned by the viewport, not the editor
 
+    @shielded
     def setEditorData(self, editor, index):
         entry = self._wrappers.get(sip.unwrapinstance(editor))
         if entry is None:
@@ -504,6 +534,7 @@ class RowDelegate(QStyledItemDelegate):
         else:
             wrapper.setValues(model.raw_value(index.row(), index.column()), [])
 
+    @shielded
     def setModelData(self, editor, model, index):
         entry = self._wrappers.get(sip.unwrapinstance(editor))
         if entry is None:

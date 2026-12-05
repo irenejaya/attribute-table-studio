@@ -23,6 +23,7 @@ from qgis.gui import (
 
 from ..core import fields as F
 from ..core import settings
+from ..core.gdal_guard import shielded
 from . import explorer_dialogs as D
 from . import explorer_edit as E
 from . import explorer_ops as OPS
@@ -276,6 +277,8 @@ class EditingMixin:
                      for fid, vals in buf.changedAttributeValues().items()}
             self.model.set_dirty(dirty, set(buf.addedFeatures().keys()))
         self.view.viewport().update()
+        if getattr(self, "_transposed", None) is not None:
+            self._transposed.refresh()
 
     def flush_editors(self, commit=True):
         """Close the active cell editor / write the form before saving,
@@ -381,6 +384,7 @@ class EditingMixin:
             "match the active filters are not shown.", "success",
             action=("Show edited and new", lambda: self.set_view_scope("edited")))
 
+    @shielded
     def delete_selected(self):
         layer = self.layer
         e = self.edit
@@ -411,6 +415,7 @@ class EditingMixin:
         else:
             self.status.set_status("The features could not be deleted", "error")
 
+    @shielded
     def copy_features(self):
         if not self.layer.selectedFeatureCount():
             return
@@ -420,16 +425,27 @@ class EditingMixin:
             f"Copied {n:,} feature(s) to the QGIS clipboard"
             + (f" ({hidden:,} not shown)" if hidden else ""), "success")
 
+    @shielded
     def cut_features(self):
+        """Cut, as QGIS's Cut Features does it: the selected features go to
+        the QGIS clipboard, then are deleted as one undo step (QGIS's Python
+        interface has Copy and Paste but no Cut)."""
         e = self.edit
-        if not (e.editing and e.capable(E.CAP_DELETE)) or not self.layer.selectedFeatureCount():
+        layer = self.layer
+        if not (e.editing and e.capable(E.CAP_DELETE)) or not layer.selectedFeatureCount():
             return
         self.flush_editors()
-        n = self.layer.selectedFeatureCount()
-        self.iface.cutSelectionToClipboard(self.layer)
-        self.status.set_status(f"Cut {n:,} feature(s) to the QGIS clipboard (unsaved)",
-                               "success")
+        ids = sorted(layer.selectedFeatureIds())
+        self.iface.copySelectionToClipboard(layer)
+        if OPS.delete_features(layer, ids, f"Attribute Explorer: cut {len(ids):,} "
+                               "feature(s)", cascade=False):
+            self.status.set_status(
+                f"Cut {len(ids):,} feature(s) to the QGIS clipboard (unsaved)", "success")
+        else:
+            self.status.set_status("The features were copied to the QGIS clipboard but "
+                                   "could not be deleted", "error")
 
+    @shielded
     def paste_features(self):
         e = self.edit
         if not (e.editing and e.capable(E.CAP_ADD)):

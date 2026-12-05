@@ -270,8 +270,8 @@ class Store:
 
     def sorted_ids(self, logical, scope_fids, desc=False):
         """The records of *scope_fids* sorted by kept column *logical*, as a
-        new read sorted by that field would give them (NULL last, ties in
-        reading order), or None when the column cannot tell (yes / no
+        new read sorted by that field would give them (NULL first ascending and
+        last descending, ties in reading order), or None when the column cannot tell (yes / no
         values, or NaN / unreadable values whose order is the read's)."""
         np = CP.np
         col = self.columns.get(logical)
@@ -295,4 +295,5 @@ class Store:
             rank[np.asarray(ranked, dtype=np.int64)] = np.arange(len(labels))
             keys = rank[codes[codes >= 0]]
         order = np.argsort(-keys if desc else keys, kind="stable")
-        return CP.ids(self.fids[np.concatenate([present[order], missing])])
+        parts = [present[order], missing] if desc else [missing, present[order]]
+        return CP.ids(self.fids[np.concatenate(parts)])

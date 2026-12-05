@@ -20,6 +20,7 @@ from qgis.core import (
 
 from ..core import fields as F
 from ..core.compat import NO_GEOMETRY
+from ..core.gdal_guard import quiet_gdal
 from ..core.scan import FID_FILTER_LIMIT
 
 BATCH_PROGRESS = 2000            # show a cancellable progress dialog above this
@@ -116,10 +117,12 @@ def _calculation_request(layer, exp, field):
 
 
 def _targets(layer, req, fids):
-    """The layer's features, skipping those not in *fids* (None = all)."""
-    for feat in layer.getFeatures(req):
-        if fids is None or feat.id() in fids:
-            yield feat
+    """The layer's features, skipping those not in *fids* (None = all);
+    GDAL's quiet error handler while they are read (see core.gdal_guard)."""
+    with quiet_gdal():
+        for feat in layer.getFeatures(req):
+            if fids is None or feat.id() in fids:
+                yield feat
 
 
 def evaluate_preview(layer, idx, expression, fids=None, limit=6):
@@ -281,12 +284,16 @@ def delete_impact(layer, fids):
     return ", ".join(names), extra
 
 
-def delete_features(layer, fids):
-    """Delete *fids* (with QGIS relation cascades) as one undo command."""
-    layer.beginEditCommand(f"Attribute Explorer: delete {len(fids):,} feature(s)")
+def delete_features(layer, fids, title=None, cascade=True):
+    """Delete *fids* as one undo command (*title*), with QGIS relation
+    cascades unless *cascade* is False (QGIS's Cut Features has none)."""
+    layer.beginEditCommand(title or f"Attribute Explorer: delete {len(fids):,} feature(s)")
     try:
-        ok = layer.deleteFeatures(list(fids), QgsVectorLayer.DeleteContext(
-            True, QgsProject.instance()))
+        if cascade:
+            ok = layer.deleteFeatures(list(fids), QgsVectorLayer.DeleteContext(
+                True, QgsProject.instance()))
+        else:
+            ok = layer.deleteFeatures(list(fids))
     except TypeError:
         ok = layer.deleteFeatures(list(fids))
     if ok:

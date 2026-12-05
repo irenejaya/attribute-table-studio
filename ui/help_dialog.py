@@ -104,9 +104,18 @@ selected features are outside the current view. Menu entries that open a
 dialog end with "…".</p>
 <h4>View</h4>
 <ul>
-<li><b>View ▾</b> switches between <b>Table View</b> and <b>Form View</b>
+<li><b>View ▾</b> switches between <b>Table View</b>, <b>Form View</b>
 (the layer's configured form with a record list; edits in the form are
-written when you move to another record or back to the table).</li>
+written when you move to another record or back to the table) and
+<b>Transposed View</b> (the table turned on its side: the fields run down
+the left, each with its filter box, and each record is a column with its
+tick box and number at the top, to read records side by side). The
+Transposed View shows the table's records and does what the table does:
+its filters (set in either view), sort, selection, editing, copying, menus,
+Find and Go to field; a click on a field name selects the field, a
+double-click sorts by it. The summary statistics stay in Table View. A
+layer with more records than it can draw side by side (about 33 million)
+asks for a filter instead.</li>
 <li>Scope, named as in the QGIS attribute table: <i>Show All Features</i>,
 <i>Show Selected Features</i> (same as <b>Selected only</b>), <i>Show
 Features Visible on Map</i> (follows the map extent), <i>Show Features with
@@ -252,7 +261,8 @@ is shown again. The list shows each field's type icon, name and QGIS type.</p>
 one, Shift+click a range; <b>Ctrl+C</b> copies their values for the records
 shown, with the field names first; clicking a cell or <b>Escape</b> clears it).
 Double-click a column name to sort (again for descending, a third time to
-reset). Right-click a name and choose <b>Freeze Column</b> to keep it at the
+reset). NULL counts as the smallest value, as in QGIS's attribute table: first
+in an ascending sort, last in a descending one. Right-click a name and choose <b>Freeze Column</b> to keep it at the
 left edge while the other columns scroll (as in ArcGIS Pro; several can be
 frozen, in the order you freeze them); <b>Unfreeze Column</b> lets it scroll
 again as the first scrolling column, and <b>Unfreeze All Columns</b> frees

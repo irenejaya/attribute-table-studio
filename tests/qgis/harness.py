@@ -33,6 +33,10 @@ def start_qgis(theme=None):
     built-in dark look (Fusion with the system's dark palette), or the name
     of a QGIS UI theme such as "Night Mapping"."""
     from qgis.core import QgsApplication
+    # a fresh settings folder for every run: nothing a run saves (a button
+    # switched off, a window size) carries into the next one
+    profile = tempfile.mkdtemp(prefix="gts_profile_")
+    os.environ["QGIS_CUSTOM_CONFIG_PATH"] = profile
     app = QgsApplication([], True)
     app.initQgis()
     # QGIS itself registers the editor widgets at startup (forms, cell editors)
@@ -172,13 +176,6 @@ class FakeIface:
         FakeIface.clipboard = [(f.attributes(), [x.name() for x in layer.fields()])
                                for f in layer.getSelectedFeatures()]
         self.calls.append(("copy", layer.selectedFeatureCount()))
-
-    def cutSelectionToClipboard(self, layer):
-        self.copySelectionToClipboard(layer)
-        layer.beginEditCommand("Cut features")
-        layer.deleteSelectedFeatures()
-        layer.endEditCommand()
-        self.calls.append(("cut", len(FakeIface.clipboard)))
 
     def pasteFromClipboard(self, layer):
         from qgis.core import QgsFeature

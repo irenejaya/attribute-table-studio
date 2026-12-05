@@ -323,6 +323,7 @@ class ExplorerPanel(EditingMixin, BrowseMixin, QWidget):
         self.header.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.header.customContextMenuRequested.connect(self._header_menu)
         self.form_view = FormView(self)
+        self._transposed = None              # Transposed View, made when first shown
         self.pages = QStackedWidget()
         self.pages.addWidget(self.view)
         self.pages.addWidget(self.form_view)
@@ -414,7 +415,10 @@ class ExplorerPanel(EditingMixin, BrowseMixin, QWidget):
         self.layer = layer
         self.external = None
         self.external_chip.setVisible(False)
-        if self.is_form_view():
+        if self.is_form_view() or self.is_transposed_view():
+            if self._transposed is not None:
+                self._transposed.commit_editor(False)
+                self.find_bar.set_host(self.view)
             self.pages.setCurrentIndex(0)
             W.set_button_text(self.view_btn, "View")
         self.profiles = {}
@@ -566,6 +570,8 @@ class ExplorerPanel(EditingMixin, BrowseMixin, QWidget):
         self._selection_version += 1
         self.view.viewport().update()
         self.view.verticalHeader().viewport().update()
+        if self._transposed is not None:
+            self._transposed.refresh()
         self._update_selection_commands()
         self._update_status()
         if self.selected_only:
@@ -1456,6 +1462,8 @@ class ExplorerPanel(EditingMixin, BrowseMixin, QWidget):
         self.header.viewport().update()
         self.view.viewport().update()
         self.frozen.refresh()
+        if self._transposed is not None:
+            self._transposed.refresh()
 
     def _on_sort_clicked(self, logical):
         self.sort_expr = None
@@ -1876,6 +1884,10 @@ class ExplorerPanel(EditingMixin, BrowseMixin, QWidget):
         h = self.header
         if self.layer is None or h.isSectionHidden(logical):
             return
+        if self.is_transposed_view():            # the field's row, in the Transposed View
+            self._transposed.follow_columns()
+            self._transposed.go_to_field(logical)
+            return
         if self.frozen.is_frozen(logical):       # always on screen
             self.frozen.header.flash(logical)
             self.frozen.view.setFocus()
@@ -2201,9 +2213,28 @@ class ExplorerPanel(EditingMixin, BrowseMixin, QWidget):
         view.contextRequested.connect(self._context_menu)
 
     def table_views(self):
-        """The table and, when columns are frozen, the frozen strip."""
+        """The table, the frozen strip (when columns are frozen) and the
+        Transposed View (once shown)."""
         frozen = getattr(self, "frozen", None)
-        return [self.view] + ([frozen.view] if frozen is not None else [])
+        transposed = getattr(self, "_transposed", None)
+        return [self.view] + ([frozen.view] if frozen is not None else []) \
+            + ([transposed] if transposed is not None else [])
+
+    def _transposed_view(self):
+        """The Transposed View, made the first time it is shown; it reports
+        the table's record and field numbers, so it is wired as the table."""
+        if self._transposed is None:
+            from .explorer_transposed import TransposedView
+            view = TransposedView(self)
+            self.pages.addWidget(view)
+            self._wire_table(view)
+            view.editKeyRequested.connect(self._on_edit_key)
+            view.editorClosed.connect(self._apply_pending_scan)
+            view.records.rowPressed.connect(self._on_tick_pressed)
+            view.records.rowDragged.connect(self._on_row_dragged)
+            view.set_editing(self.edit.editing)
+            self._transposed = view
+        return self._transposed
 
     def cell_editing(self):
         """A cell editor is open (in the table or the frozen strip)."""

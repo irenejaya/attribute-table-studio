@@ -164,18 +164,29 @@ class RowIndex:
         return min(rows) if rows else None
 
 
+def _with_nulls(present, missing, desc, xp=None):
+    """The sorted records with the NULL ones: NULL is the smallest value, so
+    first in an ascending sort and last in a descending one."""
+    parts = [present, missing] if desc else [missing, present]
+    if xp is not None:
+        return xp.concatenate(parts)
+    return list(parts[0]) + list(parts[1])
+
+
 class SortKeys:
     """The sort key of each record as a scan reads it, kept compact:
     numbers and dates as 8-byte values, text as codes.  :meth:`order`
-    gives exactly the order of ``sort_key(group_value(v))`` (NULL last, ties
-    in reading order, *desc* reversed with ties still in reading order),
+    gives exactly the order of ``sort_key(group_value(v))`` (NULL as the
+    smallest value, as QGIS's attribute table sorts: first ascending, last
+    descending; ties in reading order, *desc* reversed with ties still in
+    reading order),
     sorted by numpy, which lets QGIS's screen run while it sorts (Python's
     own sort holds it: about 5 seconds at 10 million records).  Values of
     mixed kinds fall back to Python's sort of the full keys."""
 
     def __init__(self):
         self.mode = None             # "num", "date", "text", "obj"
-        self.null = bytearray()      # per record: 1 = NULL (sorted last)
+        self.null = bytearray()      # per record: 1 = NULL (the smallest value)
         self.vals = array("d")       # num / date keys of the non-NULL records
         self.codes = array("i")      # text: codes of the non-NULL records
         self.index = {}              # text -> code
@@ -263,14 +274,14 @@ class SortKeys:
         elif self.mode == "obj":
             idx = sorted(range(len(self.objs)), key=self.objs.__getitem__, reverse=desc)
             if xp is not None:
-                return xp.concatenate([present[xp.asarray(idx, dtype=xp.int64)], missing])
-            return [present[i] for i in idx] + missing
+                return _with_nulls(present[xp.asarray(idx, dtype=xp.int64)], missing, desc, xp)
+            return _with_nulls([present[i] for i in idx], missing, desc)
         else:
             keys = None
         if keys is None or not len(present):
-            return missing if xp is None else xp.concatenate([present, missing])
+            return _with_nulls(present, missing, desc, xp)
         if xp is None:
             idx = sorted(range(len(keys)), key=keys.__getitem__, reverse=desc)
-            return [present[i] for i in idx] + missing
+            return _with_nulls([present[i] for i in idx], missing, desc)
         o = xp.argsort(-keys if desc else keys, kind="stable")
-        return xp.concatenate([present[o], missing])
+        return _with_nulls(present[o], missing, desc, xp)

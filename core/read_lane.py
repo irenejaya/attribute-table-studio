@@ -113,7 +113,11 @@ class ReadLane:
 LANE = ReadLane()
 
 
+@contextmanager
 def reading(job, urgent=False):
     """Hold the read lane while a background job reads features; urgent for
-    Attribute Explorer's own reads."""
-    return LANE.hold(job, urgent)
+    Attribute Explorer's own reads.  GDAL's messages meanwhile go to its quiet
+    handler (see :mod:`.gdal_guard`)."""
+    from .gdal_guard import quiet_gdal
+    with quiet_gdal(), LANE.hold(job, urgent):
+        yield

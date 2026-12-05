@@ -292,10 +292,23 @@ class EditingTests(unittest.TestCase):
         n = self.layer.featureCount()
         p.paste_features()
         self.assertEqual(self.layer.featureCount(), n + 2)
-        self.layer.selectByIds(list(p.model.fids[:1]))
+        # Cut: to the clipboard, then deleted as one undo step (as QGIS's)
+        cut_fid = p.model.fids[0]
+        cut_value = self.layer.getFeature(cut_fid)["PARCEL_ID"]
+        self.layer.selectByIds([cut_fid])
         H.settle(0.1)
+        steps = self.layer.undoStack().count()
         p.cut_features()
         self.assertEqual(self.layer.featureCount(), n + 1)
+        self.assertFalse(self.layer.getFeature(cut_fid).isValid())
+        self.assertEqual(self.layer.undoStack().count(), steps + 1)
+        names = H.FakeIface.clipboard[0][1]
+        self.assertEqual(H.FakeIface.clipboard[0][0][names.index("PARCEL_ID")], cut_value)
+        self.layer.undoStack().undo()
+        self.assertEqual(self.layer.featureCount(), n + 2)
+        self.assertTrue(self.layer.getFeature(cut_fid).isValid())
+        p.paste_features()                                  # pastes the cut feature
+        self.assertEqual(self.layer.featureCount(), n + 3)
 
     def test_08_new_and_delete_fields(self):
         p = self.panel

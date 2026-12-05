@@ -220,12 +220,12 @@ class Sorting(Both):
 
     @staticmethod
     def ref(values, desc):
-        """The scan's sort before (core.scan._sort_order, which needs QGIS)."""
+        """The scan's sort (core.scan._sort_order, which needs QGIS)."""
         present, missing = [], []
         for i, v in enumerate(values):
             (missing if F.is_null(v) else present).append(i)
         present.sort(key=lambda i: F.sort_key(F.group_value(values[i])), reverse=desc)
-        return present + missing
+        return present + missing if desc else missing + present   # NULL the smallest
 
     def same_order(self, values):
         for desc in (False, True):

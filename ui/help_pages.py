@@ -62,7 +62,7 @@ EXPLORER = [
               "The layer's records, and in brackets the records shown when a filter or "
               "a scope narrows the table, e.g. 3,000 (1,830)."),
             I("view_btn", "View",
-              "Table or form view; which records the table shows (all, selected, visible "
+              "Table, form or transposed view; which records the table shows (all, selected, visible "
               "on the map, edited and new, failing constraints); the Advanced Filter "
               "(Expression), stored filters, Filter by Form, sorting and conditional "
               "formatting.", icons.TABLE),
