@@ -206,7 +206,7 @@ class TransposedTests(unittest.TestCase):
             p._field_menu(self.sm, view.mapToGlobal(view.rect().center()), columns=False)
         finally:
             QMenu.exec = orig
-        self.assertIn("Hide Field SCORE_MAX", shown)
+        self.assertIn("Hide Field", shown)
         self.assertFalse([s for s in shown if "Freeze" in s or "Autosize" in s or "Width" in s])
 
     def test_04_selection_both_ways(self):

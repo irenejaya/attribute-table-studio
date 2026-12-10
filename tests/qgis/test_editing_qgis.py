@@ -475,7 +475,7 @@ class EditingTests(unittest.TestCase):
         original = QgsFieldCalculator.exec
         QgsFieldCalculator.exec = run
         try:
-            p.open_calculator("ZONE_CODE")        # header menu: "Calculate ZONE_CODE…"
+            p.open_calculator("ZONE_CODE")        # header menu: "Calculate Field"
         finally:
             QgsFieldCalculator.exec = original
         self.assertIn(layer.name(), seen["title"])
@@ -1093,8 +1093,8 @@ class EditingTests(unittest.TestCase):
                      "Copy Cell Value", "Set Cell to NULL", "Review Unsaved Changes…",
                      "Layer Properties…", "Open Native Attribute Table", "Help"):
             self.assertIn(text, texts)
-        for text in ("Sort SCORE_MAX Ascending", "Autosize This Column",
-                     "Set Column Width…", "Calculate SCORE_MAX…"):
+        for text in ("Sort Ascending", "Autosize This Column",
+                     "Set Column Width…", "Calculate Field"):
             self.assertIn(text, shown)
 
     def test_22_cell_editor_widgets(self):

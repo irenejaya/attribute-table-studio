@@ -134,7 +134,7 @@ by the records shown in the table when that is different: **9,434 (484)**.
   **Unfreeze Column** lets it scroll again as the first scrolling column;
   **Unfreeze All Columns** frees them all. Only the view changes, never the
   layer's field order, and frozen columns are kept with the column layout.
-- **Rename Field…** (right-click a column name) renames the field in the
+- **Rename Field** (right-click a column name) renames the field in the
   layer, as QGIS's Fields tab does: it starts editing when needed, checks the
   new name as you type (empty, already used, too long for a shapefile's 10
   characters) and is one undo step, written by *Save edits*. The column keeps

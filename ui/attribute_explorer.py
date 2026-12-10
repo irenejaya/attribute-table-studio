@@ -1931,14 +1931,14 @@ class ExplorerPanel(EditingMixin, BrowseMixin, QWidget):
             raw = self.model.raw_value(row, col)
             kind = self.model.kinds[col]
             act = menu.addAction(icons.native(icons.FILTER),
-                                 f"Filter {name} to This Value")
+                                 "Filter to This Value")
             act.triggered.connect(lambda: self._filter_to_value(col, raw))
             act.setEnabled(kind != F.OTHER)
-            menu.addAction(f"Hide Column {name}").triggered.connect(
+            menu.addAction("Hide Column").triggered.connect(
                 lambda: self._hide_column(col))
-            menu.addAction(icons.native(icons.SORT), f"Sort by {name}").triggered.connect(
+            menu.addAction(icons.native(icons.SORT), "Sort Ascending").triggered.connect(
                 lambda: self.sort_by(col, False))
-            act = menu.addAction(icons.native(icons.CALCULATE), f"Calculate {name}…")
+            act = menu.addAction(icons.native(icons.CALCULATE), "Calculate Field")
             act.setEnabled(self.can_calculate(name))
             act.triggered.connect(lambda: self.open_calculator(name))
             menu.addAction(icons.native(icons.FIELD_PROPS), "Field Properties…"

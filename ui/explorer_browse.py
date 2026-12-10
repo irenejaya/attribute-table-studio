@@ -495,9 +495,9 @@ class BrowseMixin:
         name = self.model.fields[logical].name()
         menu = QMenu(self)
         menu.setToolTipsVisible(True)
-        menu.addAction(icons.native(icons.SORT), f"Sort {name} Ascending").triggered.connect(
+        menu.addAction(icons.native(icons.SORT), "Sort Ascending").triggered.connect(
             lambda: self.sort_by(logical, False))
-        menu.addAction(icons.native(icons.SORT_REVERSE), f"Sort {name} Descending"
+        menu.addAction(icons.native(icons.SORT_REVERSE), "Sort Descending"
                        ).triggered.connect(lambda: self.sort_by(logical, True))
         menu.addAction("Sort by Expression…").triggered.connect(self.edit_sort_expression)
         act = menu.addAction("Clear Sort")
@@ -515,7 +515,7 @@ class BrowseMixin:
             lambda: self.autosize_columns())     # Qt's 'checked' is not columns
             menu.addAction("Set Column Width…").triggered.connect(
                 lambda: self.set_column_width(logical))
-        menu.addAction(f"Hide Column {name}" if columns else f"Hide Field {name}"
+        menu.addAction("Hide Column" if columns else "Hide Field"
                        ).triggered.connect(lambda: self._hide_column(logical))
         menu.addAction(icons.native(icons.COLUMNS), "Columns…").triggered.connect(
             self._choose_columns)
@@ -523,27 +523,27 @@ class BrowseMixin:
         frozen = self.frozen
         if columns:
             if frozen.is_frozen(logical):
-                act = menu.addAction(f"Unfreeze Column {name}")
+                act = menu.addAction("Unfreeze Column")
                 act.setToolTip("Let it scroll again (it stays first among the scrolling "
                                "columns)")
                 act.triggered.connect(lambda: frozen.unfreeze(logical))
             else:
-                act = menu.addAction(f"Freeze Column {name}")
+                act = menu.addAction("Freeze Column")
                 act.setToolTip("Keep it at the left edge while the other columns scroll "
                                "(the layer's field order does not change)")
                 act.triggered.connect(lambda: frozen.freeze(logical))
             if frozen.names:
                 menu.addAction("Unfreeze All Columns").triggered.connect(frozen.unfreeze_all)
         menu.addSeparator()
-        act = menu.addAction(icons.native(icons.CALCULATE), f"Calculate {name}…")
+        act = menu.addAction(icons.native(icons.CALCULATE), "Calculate Field")
         act.setEnabled(self.can_calculate(name))
         act.triggered.connect(lambda: self.open_calculator(name))
         ok, why = self.edit.field_renamable(logical)
-        act = menu.addAction(f"Rename Field {name}…")
+        act = menu.addAction("Rename Field")
         act.setEnabled(ok)
         act.setToolTip("Rename the field (starts editing when needed)" if ok else why)
         act.triggered.connect(lambda: self.rename_field(name))
-        act = menu.addAction(icons.native(icons.DELETE_FIELD), f"Delete Field {name}…")
+        act = menu.addAction(icons.native(icons.DELETE_FIELD), "Delete Field")
         act.setEnabled(self.edit.editing)
         act.triggered.connect(lambda: self.delete_field(name))
         menu.addAction(icons.native(icons.FIELD_PROPS), "Field Properties…").triggered.connect(

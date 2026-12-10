@@ -2133,8 +2133,8 @@ class SuiteTests(unittest.TestCase):
         # freeze from the column name's menu: it goes to the left edge
         acts = menu_texts(lu)
         self.assertNotIn("Unfreeze All Columns", acts)
-        acts["Freeze Column LAND_USE"].trigger()
-        menu_texts(sd)["Freeze Column SURVEY_DATE"].trigger()
+        acts["Freeze Column"].trigger()
+        menu_texts(sd)["Freeze Column"].trigger()
         H.settle(0.3)
         self.assertEqual([h.logicalIndex(v) for v in range(2)], [lu, sd])
         self.assertEqual(fz.names, ["LAND_USE", "SURVEY_DATE"])
@@ -2202,12 +2202,12 @@ class SuiteTests(unittest.TestCase):
         self.assertEqual([h.logicalIndex(v) for v in range(2)], [lu, sd])
         # unfreeze from the strip's menu: it stays first among the scrolling ones
         acts = menu_texts(lu, fz.header)
-        acts["Unfreeze Column LAND_USE"].trigger()
+        acts["Unfreeze Column"].trigger()
         H.settle(0.2)
         self.assertEqual(fz.names, ["SURVEY_DATE"])
         self.assertEqual([h.logicalIndex(v) for v in range(2)], [sd, lu])
         self.assertIs(h.cards[lu].parent(), h.viewport())            # back in the table
-        menu_texts(zc)["Freeze Column ZONE_CODE"].trigger()
+        menu_texts(zc)["Freeze Column"].trigger()
         menu_texts(zc, fz.header)["Unfreeze All Columns"].trigger()
         H.settle(0.2)
         self.assertEqual(fz.names, [])
