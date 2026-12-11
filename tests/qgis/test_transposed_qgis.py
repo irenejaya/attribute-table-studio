@@ -376,6 +376,63 @@ class TransposedTests(unittest.TestCase):
         self.same_cells(view)
         self.layer.rollBack()
 
+    def test_10_save_keeps_place(self):
+        """An edit and Save leave each view where it is.  At the last
+        records Transposed View scrolls further than the hidden table (it
+        shows fewer records at a time); following the table after a Save
+        pulled it back by a screen of records."""
+        p, layer = self.panel, self.layer
+        p.window().resize(1300, 900)
+        H.settle(0.2)
+        p.edit_bar.edit_btn.click()
+        H.settle(0.2)
+        last = len(p.model.fids) - 1
+
+        def type_in(view, index, text):
+            view.setCurrentIndex(index)
+            view.edit(index)
+            H.settle(0.1)
+            (view.indexWidget(index) or view.focusWidget()).setValue(text)
+
+        # Table View, bottom right: the editor open, then Save
+        table = p.view
+        th, tv = table.horizontalScrollBar(), table.verticalScrollBar()
+        th.setValue(th.maximum())
+        tv.setValue(tv.maximum())
+        H.settle(0.2)
+        type_in(table, p.model.index(last, self.sm), "71.5")
+        place = (th.value(), tv.value())                # with the cell in view
+        p.save_edits()
+        settle(p)
+        self.assertEqual(layer.getFeature(p.model.fids[last])["SCORE_MAX"], 71.5)
+        self.assertEqual((th.value(), tv.value()), place)
+        # Transposed View, the last record: the editor open, then Save
+        view = self.show()
+        settle(p)
+        tm, hbar = view.tmodel, view.horizontalScrollBar()
+        hbar.setValue(hbar.maximum())
+        H.settle(0.2)
+        index = tm.index(tm.row_of(self.sm), last)
+        type_in(view, index, "72.5")
+        end = hbar.maximum()
+        self.assertEqual(hbar.value(), end)
+        self.assertGreater(end, tv.maximum())            # the table cannot get there
+        p.save_edits()
+        settle(p)
+        H.settle(0.2)
+        self.assertEqual(layer.getFeature(p.model.fids[last])["SCORE_MAX"], 72.5)
+        self.assertEqual(hbar.value(), end)
+        self.assertEqual(view.currentIndex(), index)
+        # scrolling still moves the table; back in Table View the record shows
+        hbar.setValue(40)
+        self.assertEqual(tv.value(), 40)
+        hbar.setValue(end)
+        self.assertEqual(tv.value(), tv.maximum())
+        p.set_view("table")
+        H.settle(0.2)
+        rect = table.visualRect(p.model.index(last, self.sm))
+        self.assertTrue(table.viewport().rect().intersects(rect))
+
 
 if __name__ == "__main__":
     H.run_tests(APP)

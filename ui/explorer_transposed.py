@@ -584,13 +584,24 @@ class TransposedView(ExplorerTableView):
             self.fields_header.update_width()
             self.follow_table()
 
+    @staticmethod
+    def _in_step(own, other):
+        """True when the scroll bar *own* already starts where *other* does:
+        on the same record, or past the last place *other* can reach.  The
+        two views show different numbers of records at a time, so near the
+        end one scrolls further than the other; following the other there
+        would pull it back (after a Save, by a screen of records)."""
+        return other.value() == min(own.value(), other.maximum())
+
     def follow_table(self):
         """Show the table's first record and frame its current cell."""
         if not self.isVisible():
             return
         self._sync_scroll = True
         try:
-            self.horizontalScrollBar().setValue(self.table.verticalScrollBar().value())
+            bar, table_bar = self.horizontalScrollBar(), self.table.verticalScrollBar()
+            if not self._in_step(bar, table_bar):
+                bar.setValue(table_bar.value())
         finally:
             self._sync_scroll = False
         index = self.tmodel.from_source(self.table.currentIndex())
@@ -636,7 +647,9 @@ class TransposedView(ExplorerTableView):
             return
         self._sync_scroll = True
         try:
-            self.table.verticalScrollBar().setValue(value)
+            table_bar = self.table.verticalScrollBar()
+            if not self._in_step(table_bar, self.horizontalScrollBar()):
+                table_bar.setValue(value)
         finally:
             self._sync_scroll = False
 
@@ -645,7 +658,9 @@ class TransposedView(ExplorerTableView):
             return
         self._sync_scroll = True
         try:
-            self.horizontalScrollBar().setValue(value)
+            bar = self.horizontalScrollBar()
+            if not self._in_step(bar, self.table.verticalScrollBar()):
+                bar.setValue(value)
         finally:
             self._sync_scroll = False
 

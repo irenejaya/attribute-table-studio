@@ -2143,6 +2143,7 @@ class SuiteTests(unittest.TestCase):
         self.assertEqual(dlg.ok_btn.width(), dlg.cancel_btn.width())
         dlg.reject()
         chart.sort_combo.setCurrentIndex(chart.sort_combo.findData("az"))
+        H.settle(0.2)                                        # drawn in the new order
         QTest.mouseClick(v, Qt.MouseButton.LeftButton, no, bar_point(0))
         H.settle(0.3)
         self.assertEqual(layer.selectedFeatureCount(),
