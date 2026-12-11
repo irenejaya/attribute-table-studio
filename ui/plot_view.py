@@ -31,6 +31,7 @@ from qgis.PyQt.QtWidgets import QMenu, QSizePolicy, QWidget
 
 from ..core import fields as F
 from ..core import plots as P
+from . import icons
 from . import plot_edit as PE
 from .chart_view import MEAN_COLOUR, MEDIAN_COLOUR, OTHER_COLOUR, SERIES, nice_step
 
@@ -52,7 +53,6 @@ def fill_type_menu(menu, slot):
     Create Chart list (Data Plot's New plot and Attribute Explorer's Data
     Plot button); *slot* takes the type.  Types not built yet are listed
     greyed out."""
-    from . import icons
     for key, text in P.TYPES:
         act = menu.addAction(icons.plot_type(key), text)
         if key in P.BUILT:
