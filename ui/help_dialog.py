@@ -490,7 +490,7 @@ COMPARE_HELP = """
 <p><b>What it is for:</b> tracking what changed between two versions of the
 same dataset - an <b>OLD</b> baseline (for example the last issued layer)
 and a <b>NEW</b> update (for example a revised delivery). Every feature is
-matched by a unique ID and reported as <b>Added</b>, <b>Deleted</b>,
+matched by a unique ID, by location, or both, and reported as <b>Added</b>, <b>Deleted</b>,
 <b>Modified</b> or <b>Unchanged</b>, so you can check an update value by
 value, decide which changes to accept, and keep a record of that review.
 Your layers are <b>never edited</b>.</p>
@@ -498,14 +498,43 @@ Your layers are <b>never edited</b>.</p>
 <ol>
 <li>Pick the <b>OLD</b> and <b>NEW</b> layers (<b>Swap</b> exchanges
 them).</li>
+<li>Choose how records are paired in <b>Match</b>: <b>By ID field</b>,
+<b>By location</b>, or <b>By ID, then location</b> (see below).</li>
 <li>Choose the <b>Join field</b> - the unique ID present in both layers
-(for example a parcel or asset ID).</li>
+(for example a parcel or asset ID). By location, set the <b>Distance</b>
+instead: how far apart two records can be and still pair, in the NEW
+layer's units.</li>
 <li>Optionally limit the attributes with <b>Field(s) to Compare</b>, and
 tick <b>Compare geometry</b> to compare the shapes too.</li>
 <li>Press <b>Validate Data</b> to check for duplicate or missing IDs and
 field differences (the broom button clears these results).</li>
 <li>Press <b>Compare OLD → NEW</b>.</li>
 </ol>
+<h4>Matching by location</h4>
+<p>For layers without a shared ID, for example a survey redone from scratch.
+Both layers must be points, lines or polygons; a layer in another CRS is
+reprojected to the NEW layer's CRS for the match.</p>
+<ul>
+<li><b>Points</b> pair with the nearest point within the distance.</li>
+<li><b>Lines and polygons</b> pair with the feature they share the most
+with (the overlap, or for lines the length within the distance); without
+an overlap, the nearest within the distance.</li>
+<li>The best pairs are taken first and each record pairs once. A record
+with no pair is Added (NEW) or Deleted (OLD).</li>
+<li><b>By ID, then location</b> pairs by the Join field first, then pairs
+the records left over (and those with an empty ID) by location.</li>
+<li>Three columns come first: <b>_match</b> (how the pair was made, for
+example <i>Location, 0.4 m apart</i>), <b>_old_fid</b> and
+<b>_new_fid</b>. A row is flagged in <b>_match</b> when the pairing may need
+a look: <b>Split</b> (one OLD became several NEW; the other pieces are
+Added), <b>Merged</b> (several OLD became one NEW; the others are Deleted)
+or <b>Ambiguous</b> (a tie; the lower feature ID was paired). The Review row
+shows how many rows are flagged.</li>
+<li><b>Validate Data</b> runs the pairing and reports how many records
+pair, how many are left and how many are flagged.</li>
+<li>In a layer in degrees the distance is in degrees too: reproject the
+layers to a projected CRS for a distance in metres.</li>
+</ul>
 <h4>Reading the results</h4>
 <ul>
 <li>The <b>Results</b> row sorts every feature into four kinds, matched by

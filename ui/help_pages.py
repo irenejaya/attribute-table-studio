@@ -536,7 +536,7 @@ PIVOT = [
 COMPARE = [
     Tab("compare_setup", "Setup",
         "Compare an OLD baseline and a NEW update of the same dataset, matched by a "
-        "unique ID.",
+        "unique ID, by location, or both.",
         [
             I("old_table_combo", "OLD layer", "The baseline version."),
             I("new_table_combo", "NEW layer", "The updated version."),
@@ -544,15 +544,22 @@ COMPARE = [
               "Geometry type, features and fields of each layer."),
             I("swap_btn", "Swap", "Swap the OLD and NEW layers.", icons.SWAP),
             I("dock_btn", "Dock", "Dock the window into QGIS, and undock it.", icons.DOCK),
+            I("match_combo", "Match",
+              "How OLD and NEW records are paired: by an ID field, by location, or by "
+              "ID first and location for the records left over."),
             I("join_field_combo", "Join field",
               "The unique ID that matches a feature in OLD with the same feature in NEW."),
+            I("match_dist_spin", "Distance",
+              "How far apart two records can be and still pair by location, in the NEW "
+              "layer's units."),
             I("column_filter_btn", "Field(s) to Compare",
               "Choose which fields are compared (all by default)."),
             I("help_btn", "Help", "Opens this window.", icons.HELP),
             I("clear_validation_btn", "Clear validation",
               "Hide the validation results.", icons.CLEAR),
             I("validate_btn", "Validate Data",
-              "Check both layers first: duplicate IDs, common fields, geometry types."),
+              "Check both layers first: duplicate IDs, common fields, geometry types; "
+              "by location, how many records pair and how many are flagged."),
             I("compare_button", "Compare OLD → NEW", "Run the comparison."),
             I("geom_compare_cb", "Compare geometry",
               "Compare the shapes too, with review points where they changed."),
@@ -569,6 +576,9 @@ COMPARE = [
         notes=[
             "Nothing is written to your layers: decisions are kept in the comparison and "
             "its exports.",
+            "By location: points pair with the nearest point within the distance, lines "
+            "and polygons with the one they share the most with. Best pairs are taken "
+            "first, and each record pairs once.",
         ],
         crops=[["old_table_combo", "dock_btn", "validation_frame"]]),
 
@@ -597,6 +607,10 @@ COMPARE = [
         notes=[
             "The comparison engine is the one of the standalone Geometry and Table "
             "Compare v1.1.",
+            "By location, three columns come first: _match (how the pair was made, and "
+            "any flag), _old_fid and _new_fid (the feature IDs). Flags: Split (one OLD became several NEW), "
+            "Merged (several OLD became one NEW) and Ambiguous (a tie; the lower "
+            "feature ID was paired).",
         ],
         crops=[["@filter:Added", "export_btn", "@table_top"], ["rows_label"]]),
 
@@ -631,6 +645,8 @@ COMPARE = [
         ],
         notes=[
             "Added rows are decided as a whole; a Rejected row exports its OLD values.",
+            "By location, the review row also shows how many rows are flagged; filter "
+            "by value on _match (for example Split) to see them.",
         ],
         crops=[["review_scope", "geom_summary_label", "@table_top"], ["review_tally"]]),
 ]

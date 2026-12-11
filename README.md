@@ -486,10 +486,25 @@ with the Explorer's filtered records. Data Plot is separate from Visualize Stati
 ![Reviewing changed values](docs/screenshots/dark_review.png)
 
 A change-tracking tool: an OLD baseline and a NEW update of the same dataset
-are matched by a unique ID and every feature is reported as Added, Deleted,
-Modified or Unchanged. The comparison engine is unchanged from the standalone
-plugin v1.1 (the regression test checks that exports match it byte for byte).
+are matched by a unique ID, by location, or both, and every feature is reported
+as Added, Deleted, Modified or Unchanged. The comparison engine is unchanged
+from the standalone plugin v1.1 (the regression test checks that exports match
+it byte for byte).
 
+- **Match** pairs the records *By ID field* (as v1.1), *By location*, or
+  *By ID, then location* (the ID first, then location for the records left
+  over and those with an empty ID). By location, points pair with the nearest
+  point within the **Distance**; lines and polygons with the feature they
+  share the most with (overlap, or for lines the length within the distance),
+  else the nearest within the distance. The best pairs are taken first and
+  each record pairs once. Three columns come first: `_match` (how the pair
+  was made, for example *Location, 0.4 m apart*), `_old_fid` and `_new_fid`.
+  A row is flagged *Split* (one OLD became several NEW), *Merged* (several
+  OLD became one NEW) or *Ambiguous* (a tie; the lower feature ID is paired),
+  and the Review row counts the flagged rows. *Validate Data* runs the
+  pairing first and reports it. Both layers must have the same geometry type;
+  OLD is reprojected to the NEW layer's CRS, and the distance is in that
+  CRS's units.
 - A **changed value** shows OLD and NEW side by side, split by a divider.
   Right-click values to **accept** (keeps NEW, lime *Accepted*),
   **reject** (keeps OLD, lavender *Rejected*) or reset them, one cell or
@@ -551,6 +566,7 @@ core/                  UI-free engines (pure Python where possible)
   jobs.py              QgsTask wrapper with stale-result protection
   export.py            CSV / Excel writers with scope records
   compare_export.py    Compare's GeoPackage of the features (one layer per kind)
+  compare_match.py     Compare's matching by location (points, lines, polygons)
 ui/
   theme.py             shared palette, metrics and style sheet
   widgets.py           uniform buttons, status strip, field dialogs
@@ -586,6 +602,7 @@ python tests/qgis/test_data_plot_qgis.py      # Data Plot: every type's numbers,
 python tests/qgis/test_compare_regression.py  # Compare exports == v1.1
 python tests/qgis/test_editing_qgis.py        # Explorer editing, forms, scopes, menus
 python tests/qgis/test_coded_qgis.py          # coded values, checked against QGIS's formatters
+python tests/qgis/test_compare_match_qgis.py  # Compare matching by location, flags, exports
 python tests/qgis/make_screenshots.py docs/screenshots dark   # README images (made-up data)
 python tests/qgis/make_screenshots.py docs/screenshots light
 python tests/qgis/make_help_images.py         # Help pictures in help/ (made-up data)
