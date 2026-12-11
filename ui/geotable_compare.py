@@ -23,8 +23,10 @@ import csv
 import math
 from collections import Counter
 
+from qgis.PyQt import sip
 from qgis.PyQt.QtCore import (
     Qt, QDate, QDateTime, QRect, QTimer, QSize, QStringListModel,
+    QItemSelection, QItemSelectionModel,
 )
 from qgis.PyQt.QtGui import QColor, QBrush, QFont, QFontMetrics, QPalette, QPen
 from qgis.PyQt.QtWidgets import (
@@ -42,10 +44,12 @@ from qgis.core import (
     QgsVectorFileWriter, QgsCategorizedSymbolRenderer, QgsRendererCategory,
     QgsMarkerSymbol, QgsFillSymbol, QgsUnitTypes,
 )
+from qgis.gui import QgsHighlight
 
 from ..core import compare_export as CX
 from ..core import compare_match as CM
 from ..core import fields as FK
+from ..core import settings as ST
 from ..core.compat import SELECT_SET
 from . import icons
 from . import widgets as W
@@ -88,6 +92,14 @@ MATCH_ID, MATCH_LOCATION, MATCH_ID_LOCATION = "id", "location", "id_location"
 # the columns a location match adds before the fields (never compared)
 MATCH_COLUMNS = ("_match", "_old_fid", "_new_fid")
 DEFAULT_MATCH_DISTANCE = 1.0
+# the Map row: what the map does when the current row changes (as QGIS's
+# form view: Auto pan, Auto zoom or neither)
+FOLLOW_NONE, FOLLOW_PAN, FOLLOW_ZOOM = "none", "pan", "zoom"
+HIGHLIGHT_FILL_ALPHA = 90        # the NEW feature's fill on the map (0-255)
+# the map keeps its own colours whatever the window's theme: the light
+# theme's OLD blue and NEW green, strong on a map and over QGIS's yellow
+# selection
+HIGHLIGHT_COLOURS = {"old": ("#1565C0", 3), "new": ("#2E7D32", 2)}   # colour, px
 MAX_SUGGESTIONS = 5000
 DEFAULT_GEOM_TOLERANCE = 0.001
 PLUGIN_NAME = "Geometry and Table Compare"
@@ -640,6 +652,19 @@ class GeoTableCompareDialog(QWidget):
         self._row_sort = None            # row key -> sort key (location match)
         self._match_run = ""             # the last run's location match, as text
         self._has_results = False
+        # the Map row: the current row's pair on the map, selections both ways
+        self._highlights = []            # QgsHighlight items of the current row
+        self._sync_selection = False     # our own selectByIds or table selection
+        self._selection_layers = []      # (layer, slot): selections followed
+        self._map_live = False           # results on show: the Map row works
+        self._fid_keys = None            # {"old"/"new": {feature id: row key}}
+        self._key_rows = None            # {row key: table row} (sort clears it)
+        self._follow_timer = QTimer(self)    # a burst of row moves: once
+        self._follow_timer.setSingleShot(True)
+        self._follow_timer.setInterval(30)
+        self._push_timer = QTimer(self)      # a drag over rows: once
+        self._push_timer.setSingleShot(True)
+        self._push_timer.setInterval(60)
 
         self._build_ui()
         self._apply_style()
@@ -655,7 +680,18 @@ class GeoTableCompareDialog(QWidget):
         return PLUGIN_NAME
 
     def shutdown(self):
-        """Nothing runs in the background; layers added to the map stay."""
+        """Nothing runs in the background; layers added to the map stay.
+        The current row's highlight leaves the map and the layers'
+        selections are no longer followed."""
+        self._follow_timer.stop()
+        self._push_timer.stop()
+        self._clear_highlight()
+        self._unfollow_selections()
+        try:
+            QgsProject.instance().layersWillBeRemoved.disconnect(
+                self._on_layers_removed)
+        except (TypeError, RuntimeError):
+            pass
 
     # ====================================================================
     # UI CONSTRUCTION
@@ -671,6 +707,7 @@ class GeoTableCompareDialog(QWidget):
         root.addSpacing(2)
         root.addWidget(self._create_summary_bar())
         root.addWidget(self._create_review_bar())
+        root.addWidget(self._create_map_bar())
 
         self.results_stack = QStackedWidget()
         self.results_stack.addWidget(self._create_empty_state())
@@ -1121,24 +1158,6 @@ class GeoTableCompareDialog(QWidget):
             "Reset", icons.UNDO, "reset", "Return the rows to Pending")
         for b in (self.accept_btn, self.reject_btn, self.reset_btn):
             buttons.add(b)
-
-        self.zoom_btn = W.button(
-            m, "Zoom to selection", icons.native(icons.ZOOM_SELECTED),
-            "Select the features of the selected rows in the OLD and NEW\n"
-            "layers, zoom the map to them and flash them\n"
-            "(the NEW shape; the OLD one for Deleted rows).")
-        self.zoom_btn.setEnabled(False)
-        self.map_btn = W.button(
-            m, "Show on map", icons.native(icons.GEOM_DIFF),
-            "Add the geometry that was ADDED (green) and REMOVED (red) for the\n"
-            "selected rows (or all visible rows if none are selected) to the\n"
-            "map, and zoom to it.\n"
-            "Needs 'Compare geometry' to be ticked when comparing.")
-        self.map_btn.setEnabled(False)
-        buttons.add_spacing(m.gap)
-        for b in (self.zoom_btn, self.map_btn):
-            b.setProperty("gtsNameTip", True)
-            buttons.add(b)
         buttons.add_stretch()
         self.review_buttons = buttons
         lay.addWidget(buttons, 1)
@@ -1184,8 +1203,90 @@ class GeoTableCompareDialog(QWidget):
 
         self.review_widgets = (
             self.review_scope, self.accept_btn, self.reject_btn,
-            self.reset_btn, self.zoom_btn)
+            self.reset_btn)
         for w in self.review_widgets:
+            w.setEnabled(False)
+        return bar
+
+    def _create_map_bar(self):
+        """The Map row: the map follows the rows and the rows the map, as in
+        QGIS's form view (Highlight, Auto pan, Auto zoom, the previous and
+        next feature), with Zoom to selection and Show on map."""
+        m = self.metrics
+        bar = QWidget()
+        lay = QHBoxLayout(bar)
+        lay.setContentsMargins(2, 0, 0, 0)
+        lay.setSpacing(m.gap)
+        title = self._row_title("Map")
+        title.setToolTip("The map follows the table, and the table the map.\n"
+                         "Nothing is added to the project and your layers "
+                         "are not edited.")
+        lay.addWidget(title)
+
+        buttons = W.ButtonRow(m)
+        self.link_btn = W.button(
+            m, "Link selection", icons.native(icons.LINK),
+            "Selecting rows selects their features in the OLD and NEW layers;\n"
+            "selecting features on the map selects their rows.\n"
+            "The map does not move. Rows hidden by the filters stay hidden.",
+            checkable=True)
+        self.highlight_btn = W.button(
+            m, "Highlight", icons.native(icons.FLASH),
+            "Show the current row's features on the map: OLD outlined,\n"
+            "NEW filled, until you move to another row.",
+            checkable=True)
+        self.pan_btn = W.button(
+            m, "Auto pan", icons.native(icons.PAN_SELECTED),
+            "Pan the map to the current row's features when they are\n"
+            "not in view (as Auto pan in QGIS's form view).",
+            checkable=True)
+        self.follow_zoom_btn = W.button(
+            m, "Auto zoom", icons.native(icons.ZOOM_SELECTED),
+            "Zoom the map to the current row's features\n"
+            "(as Auto zoom in QGIS's form view).",
+            checkable=True)
+        self.prev_change_btn = W.button(
+            m, "Previous change", icons.native(icons.ARROW_UP),
+            "Move to the previous Added, Deleted or Modified row\n"
+            "among the rows shown, in the table's order.")
+        self.next_change_btn = W.button(
+            m, "Next change", icons.native(icons.ARROW_DOWN),
+            "Move to the next Added, Deleted or Modified row\n"
+            "among the rows shown, in the table's order.")
+        self.zoom_btn = W.button(
+            m, "Zoom to selection", icons.native(icons.ZOOM_SELECTED),
+            "Select the features of the selected rows in the OLD and NEW\n"
+            "layers, zoom the map to them and flash them\n"
+            "(the NEW shape; the OLD one for Deleted rows).")
+        self.map_btn = W.button(
+            m, "Show on map", icons.native(icons.GEOM_DIFF),
+            "Add the geometry that was ADDED (green) and REMOVED (red) for the\n"
+            "selected rows (or all visible rows if none are selected) to the\n"
+            "map, and zoom to it.\n"
+            "Needs 'Compare geometry' to be ticked when comparing.")
+        groups = ((self.link_btn,),
+                  (self.highlight_btn, self.pan_btn, self.follow_zoom_btn),
+                  (self.prev_change_btn, self.next_change_btn),
+                  (self.zoom_btn, self.map_btn))
+        for n, group in enumerate(groups):
+            if n:
+                buttons.add_spacing(m.gap)
+            for b in group:
+                b.setProperty("gtsNameTip", True)     # icon-only: name in the tooltip
+                buttons.add(b)
+        buttons.add_stretch()
+        self.map_buttons = buttons
+        lay.addWidget(buttons, 1)
+
+        follow = ST.value("compare/followMap")
+        self.link_btn.setChecked(ST.value("compare/linkSelection"))
+        self.highlight_btn.setChecked(ST.value("compare/highlightRow"))
+        self.pan_btn.setChecked(follow == FOLLOW_PAN)
+        self.follow_zoom_btn.setChecked(follow == FOLLOW_ZOOM)
+        # the moves need results; the switches are settings, always on hand
+        self.map_widgets = (self.prev_change_btn, self.next_change_btn,
+                            self.zoom_btn, self.map_btn)
+        for w in self.map_widgets:
             w.setEnabled(False)
         return bar
 
@@ -1373,6 +1474,21 @@ class GeoTableCompareDialog(QWidget):
         self.reset_btn.clicked.connect(lambda: self._apply_decision(None))
         self.map_btn.clicked.connect(self.show_changes_on_map)
         self.zoom_btn.clicked.connect(self.zoom_to_selection)
+        # the Map row
+        self.link_btn.toggled.connect(self._on_link_toggled)
+        self.highlight_btn.toggled.connect(self._on_highlight_toggled)
+        self.pan_btn.toggled.connect(
+            lambda on: self._on_follow_toggled(self.pan_btn, on))
+        self.follow_zoom_btn.toggled.connect(
+            lambda on: self._on_follow_toggled(self.follow_zoom_btn, on))
+        self.prev_change_btn.clicked.connect(lambda: self.move_to_change(-1))
+        self.next_change_btn.clicked.connect(lambda: self.move_to_change(1))
+        self.results_table.currentCellChanged.connect(self._on_current_cell)
+        self.results_table.itemSelectionChanged.connect(self._on_rows_selected)
+        self.results_table.model().layoutChanged.connect(self._forget_rows)
+        self._follow_timer.timeout.connect(self._follow_current)
+        self._push_timer.timeout.connect(self._push_selection)
+        QgsProject.instance().layersWillBeRemoved.connect(self._on_layers_removed)
         self.results_table.customContextMenuRequested.connect(self._on_table_menu)
         self.review_out_combo.activated.connect(self._on_review_out_activated)
         self.geom_mode_combo.activated.connect(self._on_mode_activated)
@@ -1973,6 +2089,11 @@ class GeoTableCompareDialog(QWidget):
             text += f"  ·  changes in {self._changed_filter}"
         self.rows_label.setText(text)
         self._update_review_tally()
+        row = tbl.currentRow()
+        if row >= 0 and tbl.isRowHidden(row):
+            self._clear_highlight()      # the current row is filtered out
+        elif not self._highlights:
+            self._follow_current(move=False)
 
     # ====================================================================
     # VALUE FORMATTING & COMPARISON
@@ -2324,11 +2445,16 @@ class GeoTableCompareDialog(QWidget):
                 old_ids.append(old_map[key])
                 if key not in new_map:
                     old_only.append(old_map[key])
-        if old_layer.id() == new_layer.id():
-            new_layer.selectByIds(sorted(set(old_ids) | set(new_ids)), SELECT_SET)
-        else:
-            old_layer.selectByIds(old_ids, SELECT_SET)
-            new_layer.selectByIds(new_ids, SELECT_SET)
+        self._sync_selection = True     # the rows stay as they are
+        try:
+            if old_layer.id() == new_layer.id():
+                new_layer.selectByIds(sorted(set(old_ids) | set(new_ids)),
+                                      SELECT_SET)
+            else:
+                old_layer.selectByIds(old_ids, SELECT_SET)
+                new_layer.selectByIds(new_ids, SELECT_SET)
+        finally:
+            self._sync_selection = False
 
         canvas = self.iface.mapCanvas()
         dest = canvas.mapSettings().destinationCrs()
@@ -2372,6 +2498,336 @@ class GeoTableCompareDialog(QWidget):
         self._set_status(
             f"Selected and zoomed to {n:,} row(s) — {len(new_ids):,} in NEW, "
             f"{len(old_ids):,} in OLD", "success")
+
+    # ------------------------------------------------------------------
+    # The Map row: the map follows the rows, the rows the map
+    # ------------------------------------------------------------------
+
+    def _run_layers(self):
+        """The last run's OLD and NEW layers (None once removed)."""
+        project = QgsProject.instance()
+        return (project.mapLayer(self._run_layer_ids[0] or ""),
+                project.mapLayer(self._run_layer_ids[1] or ""))
+
+    def _row_key(self, row):
+        item = self.results_table.item(row, COL_STATUS)
+        return item.data(_ROLE_USER) if item is not None else None
+
+    def _follow_selections(self):
+        """Results are on show: follow the run layers' selections."""
+        self._unfollow_selections()
+        self._map_live = True
+        seen = set()
+        for layer in self._run_layers():
+            if layer is None or layer.id() in seen:
+                continue
+            seen.add(layer.id())
+            slot = (lambda *_a, lid=layer.id(): self._on_map_selection(lid))
+            layer.selectionChanged.connect(slot)
+            self._selection_layers.append((layer, slot))
+
+    def _unfollow_selections(self):
+        self._map_live = False
+        for layer, slot in self._selection_layers:
+            try:
+                layer.selectionChanged.disconnect(slot)
+            except (TypeError, RuntimeError):
+                pass                     # the layer is already deleted
+        self._selection_layers = []
+
+    def _on_layers_removed(self, layer_ids):
+        """A compared layer leaves the project: its highlight goes and its
+        selection is no longer followed."""
+        gone = set(layer_ids) & {lid for lid in self._run_layer_ids if lid}
+        if not gone:
+            return
+        self._clear_highlight()
+        keep = []
+        for layer, slot in self._selection_layers:
+            if layer.id() in gone:
+                try:
+                    layer.selectionChanged.disconnect(slot)
+                except (TypeError, RuntimeError):
+                    pass
+            else:
+                keep.append((layer, slot))
+        self._selection_layers = keep
+
+    def _forget_rows(self, *_args):
+        self._key_rows = None            # sorted: the rows moved
+
+    def _keys_by_fid(self, side):
+        """{feature id: [row keys]} of one side, built once a run."""
+        if self._fid_keys is None:
+            self._fid_keys = {}
+        if side not in self._fid_keys:
+            keys = {}
+            for key, fid in self._fid_maps[side].items():
+                keys.setdefault(fid, []).append(key)
+            self._fid_keys[side] = keys
+        return self._fid_keys[side]
+
+    def _rows_by_key(self):
+        """{row key: table row}, built again after a sort."""
+        if self._key_rows is None:
+            tbl = self.results_table
+            rows = {}
+            for row in range(tbl.rowCount()):
+                item = tbl.item(row, COL_STATUS)
+                if item is not None:
+                    rows[item.data(_ROLE_USER)] = row
+            self._key_rows = rows
+        return self._key_rows
+
+    def _selected_rows(self):
+        """The selected rows that are shown, in table order."""
+        tbl = self.results_table
+        rows = set()
+        for rng in tbl.selectionModel().selection():
+            rows.update(range(rng.top(), rng.bottom() + 1))
+        return sorted(r for r in rows if not tbl.isRowHidden(r))
+
+    def _side_fids(self, keys, side):
+        fid_of = self._fid_maps[side]
+        return {fid_of[k] for k in keys if k in fid_of}
+
+    def _select_features(self, keys, skip_layer_id=None):
+        """Select the features of *keys* in the OLD and NEW layers (one
+        layer compared with itself: both sides in it)."""
+        old_layer, new_layer = self._run_layers()
+        wanted = {}
+        for side, layer in (("old", old_layer), ("new", new_layer)):
+            if layer is None or not self._map_live:
+                continue
+            wanted.setdefault(layer.id(), [layer, set()])[1].update(
+                self._side_fids(keys, side))
+        self._sync_selection = True
+        try:
+            for lid, (layer, fids) in wanted.items():
+                if lid != skip_layer_id:
+                    layer.selectByIds(sorted(fids), SELECT_SET)
+        finally:
+            self._sync_selection = False
+
+    def _on_rows_selected(self):
+        if self._sync_selection or not self._map_live \
+                or not self.link_btn.isChecked():
+            return
+        self._push_timer.start()
+
+    def _push_selection(self):
+        """Link selection: the selected rows select their features."""
+        if not self._map_live or not self.link_btn.isChecked():
+            return
+        keys = [self._row_key(r) for r in self._selected_rows()]
+        self._select_features(keys)
+
+    def _on_map_selection(self, layer_id):
+        """Link selection: features selected on the map select their rows;
+        the other layer then selects the features of those rows."""
+        if self._sync_selection or not self._map_live \
+                or not self.link_btn.isChecked():
+            return
+        self._push_timer.stop()
+        layer = QgsProject.instance().mapLayer(layer_id)
+        if layer is None:
+            return
+        sides = [side for side, lid in zip(("old", "new"), self._run_layer_ids)
+                 if lid == layer_id]
+        tbl = self.results_table
+        rows_of = self._rows_by_key()
+        rows, keys, unshown = set(), set(), 0
+        for fid in layer.selectedFeatureIds():
+            shown = False
+            for side in sides:
+                for key in self._keys_by_fid(side).get(fid, ()):
+                    row = rows_of.get(key)
+                    if row is None or tbl.isRowHidden(row):
+                        continue
+                    rows.add(row)
+                    keys.add(key)
+                    shown = True
+            if not shown:
+                unshown += 1
+        self._select_rows(sorted(rows))
+        self._select_features(keys, skip_layer_id=layer_id)
+        text = f"{len(rows):,} row(s) selected from the map"
+        if unshown:
+            text += (f" · {unshown:,} selected feature(s) have no row showing"
+                     " (hidden by the filters, or added after Compare)")
+        self._set_status(text, "warning" if unshown else "info")
+
+    def _select_rows(self, rows):
+        """Select whole *rows* (sorted) without moving the current row."""
+        tbl = self.results_table
+        last = tbl.columnCount() - 1
+        selection = QItemSelection()
+        model = tbl.model()
+        start = prev = None
+        for row in rows + [None]:
+            if start is not None and (row is None or row != prev + 1):
+                selection.select(model.index(start, 0), model.index(prev, last))
+                start = None
+            if row is not None and start is None:
+                start = row
+            prev = row
+        model_sel = tbl.selectionModel()
+        self._sync_selection = True
+        try:
+            # cleared first: Qt compares a new selection with the old one
+            # range by range (50,000 scattered rows: half a minute)
+            model_sel.clearSelection()
+            model_sel.select(selection, QItemSelectionModel.SelectionFlag.Select)
+        finally:
+            self._sync_selection = False
+        if rows and last >= 0:
+            top = tbl.rowAt(0)
+            bottom = tbl.rowAt(tbl.viewport().height() - 1)
+            if top < 0 or bottom < 0 or not any(
+                    top <= r <= bottom for r in rows):
+                tbl.scrollToItem(tbl.item(rows[0], COL_STATUS))
+
+    def _on_link_toggled(self, on):
+        ST.set_value("compare/linkSelection", on)
+        if on:
+            self._push_selection()
+
+    def _on_highlight_toggled(self, on):
+        ST.set_value("compare/highlightRow", on)
+        if on:
+            self._follow_current(move=False)
+        else:
+            self._clear_highlight()
+
+    def _on_follow_toggled(self, button, on):
+        """Auto pan or Auto zoom: one, or neither (as QGIS's form view)."""
+        other = self.follow_zoom_btn if button is self.pan_btn else self.pan_btn
+        if on and other.isChecked():
+            other.blockSignals(True)
+            other.setChecked(False)
+            other.blockSignals(False)
+        ST.set_value("compare/followMap", self._follow_mode())
+        if on:
+            self._follow_current()
+
+    def _follow_mode(self):
+        if self.pan_btn.isChecked():
+            return FOLLOW_PAN
+        if self.follow_zoom_btn.isChecked():
+            return FOLLOW_ZOOM
+        return FOLLOW_NONE
+
+    def _on_current_cell(self, row, _col, prev_row, _prev_col):
+        if row != prev_row:
+            self._follow_timer.start()
+
+    def _row_pair(self, row):
+        """[(side, layer, geometry)] of the row's OLD and NEW features."""
+        key = self._row_key(row)
+        pair = []
+        for side, layer in zip(("old", "new"), self._run_layers()):
+            fid = self._fid_maps[side].get(key)
+            if fid is None or layer is None or not layer.isSpatial():
+                continue
+            feat = layer.getFeature(fid)
+            if feat.isValid() and _geom_present(feat.geometry()):
+                pair.append((side, layer, QgsGeometry(feat.geometry())))
+        return pair
+
+    def _follow_current(self, move=True):
+        """The current row's pair: highlighted, and the map panned or zoomed
+        to it (*move*)."""
+        self._clear_highlight()
+        tbl = self.results_table
+        row = tbl.currentRow()
+        if not self._map_live or row < 0 or tbl.isRowHidden(row):
+            return
+        mode = self._follow_mode() if move else FOLLOW_NONE
+        if not self.highlight_btn.isChecked() and mode == FOLLOW_NONE:
+            return
+        pair = self._row_pair(row)
+        if not pair:
+            return
+        if mode != FOLLOW_NONE:
+            self._move_map_to(pair, mode)
+        if self.highlight_btn.isChecked():
+            self._draw_highlight(pair)
+
+    def _move_map_to(self, pair, mode):
+        """Pan (when out of view) or zoom to the pair, as QGIS's form view."""
+        canvas = self.iface.mapCanvas()
+        dest = canvas.mapSettings().destinationCrs()
+        extent = QgsRectangle()
+        extent.setNull()
+        for _side, layer, geom in pair:
+            try:
+                box = QgsCoordinateTransform(
+                    layer.crs(), dest, QgsProject.instance()
+                ).transformBoundingBox(geom.boundingBox())
+            except QgsCsException:
+                continue
+            extent.combineExtentWith(box)
+        if extent.isNull():
+            return
+        if mode == FOLLOW_ZOOM:
+            canvas.zoomToFeatureExtent(extent)
+        elif not canvas.extent().contains(extent):
+            canvas.setCenter(extent.center())
+            canvas.refresh()
+
+    def _draw_highlight(self, pair):
+        """OLD outlined in the OLD colour, NEW filled in the NEW colour, with
+        QGIS's temporary highlight (as the Identify tool's)."""
+        canvas = self.iface.mapCanvas()
+        # NEW first, so the OLD outline is drawn over its fill
+        for side, layer, geom in sorted(pair, key=lambda p: p[0] != "new"):
+            name, width = HIGHLIGHT_COLOURS[side]
+            colour = QColor(name)
+            fill = QColor(colour)
+            fill.setAlpha(HIGHLIGHT_FILL_ALPHA if side == "new" else 0)
+            item = QgsHighlight(canvas, geom, layer)
+            item.setColor(colour)
+            item.setFillColor(fill)
+            item.setWidth(width)
+            item.show()
+            self._highlights.append(item)
+
+    def _clear_highlight(self):
+        if not self._highlights:
+            return
+        scene = self.iface.mapCanvas().scene()
+        for item in self._highlights:
+            try:
+                scene.removeItem(item)
+                sip.delete(item)         # the map owned it; nothing does now
+            except RuntimeError:
+                pass                     # the map is already gone
+        self._highlights = []
+
+    def move_to_change(self, step):
+        """Previous (*step* -1) or next (+1) row that is not Unchanged,
+        among the rows shown, in the table's order."""
+        tbl = self.results_table
+        count = tbl.rowCount()
+        current = tbl.currentRow()
+        if current < 0:
+            current = -1 if step > 0 else count
+        row = current + step
+        while 0 <= row < count:
+            item = tbl.item(row, COL_STATUS)
+            if not tbl.isRowHidden(row) and item is not None \
+                    and item.text() != "Unchanged":
+                break
+            row += step
+        else:
+            self._set_status("No change below" if step > 0
+                             else "No change above", "warning")
+            return
+        col = max(tbl.currentColumn(), 0)
+        tbl.clearSelection()
+        tbl.setCurrentCell(row, col)
+        tbl.selectRow(row)
+        tbl.scrollToItem(tbl.item(row, col))
 
     # ------------------------------------------------------------------
     # Help and validation
@@ -3097,6 +3553,11 @@ class GeoTableCompareDialog(QWidget):
         self._set_status("Comparing tables…", "busy")
         QApplication.processEvents()
 
+        # the old run's highlight goes; its selections are not followed
+        self._follow_timer.stop()
+        self._push_timer.stop()
+        self._clear_highlight()
+        self._unfollow_selections()
         try:
             self.results_table.setRowCount(0)
             self.results_table.setColumnCount(0)
@@ -3710,9 +4171,11 @@ class GeoTableCompareDialog(QWidget):
             display_fields + extra_names, COL_FIRST_FIELD)}
         self.results_stack.setCurrentIndex(1)
         self.export_btn.setEnabled(True)
-        for w in self.review_widgets:
+        for w in self.review_widgets + self.map_widgets:
             w.setEnabled(True)
         self.map_btn.setEnabled(bool(geom_diffs))
+        self._fid_keys = self._key_rows = None
+        self._follow_selections()
 
         for status in STATUSES:
             self._set_filter_count(status, counts[status])

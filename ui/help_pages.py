@@ -612,7 +612,7 @@ COMPARE = [
             "Merged (several OLD became one NEW) and Ambiguous (a tie; the lower "
             "feature ID was paired).",
         ],
-        crops=[["@filter:Added", "export_btn", "@table_top"], ["rows_label"]]),
+        crops=[["@filter:Added", "export_btn"], ["@table_top"], ["rows_label"]]),
 
     Tab("compare_review", "Review",
         "Decide what to keep: accept a change (the NEW value) or reject it (the OLD "
@@ -624,12 +624,6 @@ COMPARE = [
             I("reject_btn", "Reject", "Keep the OLD values (exports write OLD).",
               icons.DELETE),
             I("reset_btn", "Reset", "Back to Pending.", icons.UNDO),
-            I("zoom_btn", "Zoom to selection",
-              "Select the rows' features in OLD and NEW, zoom to them and flash them.",
-              icons.ZOOM_SELECTED),
-            I("map_btn", "Show on map",
-              "Add the geometry added (green) and removed (red) to the map.",
-              icons.GEOM_DIFF),
             I("changed_field_legend", "Changed",
               "Changed values still pending. Click for the changed fields: how many "
               "records each one changed in; pick one to show only its changes."),
@@ -648,7 +642,45 @@ COMPARE = [
             "By location, the review row also shows how many rows are flagged; filter "
             "by value on _match (for example Split) to see them.",
         ],
-        crops=[["review_scope", "geom_summary_label", "@table_top"], ["review_tally"]]),
+        crops=[["review_scope", "geom_summary_label"], ["@table_top"], ["review_tally"]]),
+
+    Tab("compare_map", "Map",
+        "The map follows the table and the table follows the map. Nothing is added to "
+        "the project and your layers are not edited.",
+        [
+            I("link_btn", "Link selection",
+              "Selecting rows selects their features in the OLD and NEW layers; "
+              "selecting features on the map selects their rows. The map does not move. "
+              "On by default.", icons.LINK),
+            I("highlight_btn", "Highlight",
+              "Show the current row's features on the map: OLD outlined in blue, NEW "
+              "filled in green. On by default.", icons.FLASH),
+            I("pan_btn", "Auto pan",
+              "Pan the map to the current row's features when they are out of view.",
+              icons.PAN_SELECTED),
+            I("follow_zoom_btn", "Auto zoom",
+              "Zoom the map to the current row's features. Auto pan and Auto zoom work "
+              "one at a time, as in QGIS's form view.", icons.ZOOM_SELECTED),
+            I("prev_change_btn", "Previous change",
+              "Move to the previous Added, Deleted or Modified row shown, in the "
+              "table's order.", icons.ARROW_UP),
+            I("next_change_btn", "Next change", "Move to the next one.", icons.ARROW_DOWN),
+            I("zoom_btn", "Zoom to selection",
+              "Select the rows' features in OLD and NEW, zoom to them and flash them.",
+              icons.ZOOM_SELECTED),
+            I("map_btn", "Show on map",
+              "Add the geometry added (green) and removed (red) to the map.",
+              icons.GEOM_DIFF),
+        ],
+        notes=[
+            "The current row is the one you clicked or moved to with the arrow keys; "
+            "its highlight goes when you move to another row, close the window or "
+            "compare again.",
+            "A feature selected on the map whose row is hidden by the filters stays "
+            "hidden; the status line counts these.",
+            "The switches are remembered for the next time.",
+        ],
+        crops=[["link_btn", "map_btn", "@table_top"]]),
 ]
 
 # ============================================================================

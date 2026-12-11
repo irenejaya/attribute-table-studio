@@ -2478,21 +2478,25 @@ class SuiteTests(unittest.TestCase):
         H.settle(0.3)
         self.assertGreater(win.width(), 400)
         for bar in (compare.filter_field_combo.parentWidget(),
-                    compare.review_scope.parentWidget()):
+                    compare.review_scope.parentWidget(),
+                    compare.map_buttons.parentWidget()):
             self.assertGreaterEqual(bar.width(), bar.minimumSizeHint().width())
         # short kinds; the filter box shrinks down to the field picker's width
         self.assertEqual(compare.filter_boxes["Deleted"].text(), "Deleted")
         self.assertEqual(compare.search_edit.minimumWidth(),
                          compare.filter_field_combo.width())
-        # at its narrowest the review buttons and Field(s) to Compare are
-        # icons, named in their tooltips; with room again the labels return
+        # at its narrowest the Map row's buttons and Field(s) to Compare are
+        # icons, named in their tooltips (the Review row's three keep their
+        # labels); with room again the labels return
         icon_only = Qt.ToolButtonStyle.ToolButtonIconOnly
         accept = compare.accept_btn
-        self.assertEqual(accept.toolButtonStyle(), icon_only)
+        follow = compare.next_change_btn
+        self.assertEqual(follow.toolButtonStyle(), icon_only)
         self.assertEqual(compare.column_filter_btn.toolButtonStyle(), icon_only)
-        self.assertTrue(accept.toolTip().startswith("Accept\n"))
+        self.assertTrue(follow.toolTip().startswith("Next change\n"))
         win.resize(2400, 700)
         H.settle(0.3)
+        self.assertNotEqual(follow.toolButtonStyle(), icon_only)
         self.assertNotEqual(accept.toolButtonStyle(), icon_only)
         self.assertNotEqual(compare.column_filter_btn.toolButtonStyle(), icon_only)
         self.assertGreaterEqual(accept.width(), 96)

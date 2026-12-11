@@ -856,6 +856,10 @@ def compare_pictures(plugin):
     first_modified_on_top(cp)
     H.settle(0.5)
     render(tabs["compare_review"], cp, compare_special)
+    tbl.clearSelection()
+    cp.next_change_btn.click()           # the next change: current and selected
+    H.settle(0.4)
+    render(tabs["compare_map"], cp, compare_special)
     plugin.compare_host.close()
 
 

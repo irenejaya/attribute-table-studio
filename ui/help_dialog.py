@@ -574,6 +574,27 @@ field to show only the records where it changed (the table scrolls to its
 column and the chip turns bold); <b>All</b> shows every change again.</li>
 </ul>
 <h4>On the map</h4>
+<p>The <b>Map</b> row connects the table and the map. Nothing is added to the
+project and your layers are not edited.</p>
+<ul>
+<li><b>Link selection</b> (on by default): selecting rows selects their
+features in the OLD and NEW layers, without moving the map. Selecting
+features on the map, in either layer, selects their rows, and the other
+layer selects the features of those rows. A row hidden by the filters stays
+hidden; the status line says how many selected features have no row
+showing. Turn it off to keep the selections apart.</li>
+<li><b>Highlight</b> (on by default): the current row's OLD feature is
+outlined in blue and its NEW feature filled in green, with QGIS's own
+temporary highlight. It moves with the current row and goes when the window
+closes or Compare runs again.</li>
+<li><b>Auto pan</b> pans the map to the current row's features when they
+are out of view; <b>Auto zoom</b> zooms to them. One or neither, as in
+QGIS's form view.</li>
+<li><b>Previous change</b> and <b>Next change</b> move to the previous or
+next Added, Deleted or Modified row shown, in the table's order. With Auto
+pan or Auto zoom on, the map follows.</li>
+</ul>
+<p>The switches are remembered for the next time.</p>
 <p><b>Zoom to selection</b> (also in the right-click menu) selects the
 features of the selected rows in the OLD and NEW layers, zooms to them and
 flashes them. With <b>Compare geometry</b> ticked, <b>Show on map</b> adds the

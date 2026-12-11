@@ -50,7 +50,7 @@ Explorer, *☰ › Help*). It has a tab for each part of the tool — Attribute
 Explorer: Overview, Statistics & filters, Selection, Editing, Quick update &
 Find; Visualize Statistics: Chart, Settings; Pivot Table: Overview, Build your
 table, Result, Chart; Data Plot: Overview, Edit plot and one tab per plot
-type; Compare: Setup, Results, Review. Each tab shows a picture of that part with red numbered badges and, beside it, what every number does.
+type; Compare: Setup, Results, Review, Map. Each tab shows a picture of that part with red numbered badges and, beside it, what every number does.
 Drag the divider (or make the window bigger) to enlarge the picture. The last
 tab, **More details**, keeps the full written help.
 
@@ -528,6 +528,16 @@ it byte for byte).
   rejected); a column that changed also gets `<name>_OLD` with the OLD value.
   Numbers and dates keep their types. The shape is NEW, or OLD for deleted
   features and rejected shape changes, in the NEW layer's CRS.
+- **The Map row** connects the table and the map; nothing is added to the
+  project. *Link selection* (on by default): selecting rows selects their
+  features in the OLD and NEW layers without moving the map, and selecting
+  features on the map selects their rows (a row hidden by the filters stays
+  hidden; the status line counts them). *Highlight* (on by default) outlines
+  the current row's OLD feature in blue and fills its NEW feature in green,
+  with QGIS's own temporary highlight. *Auto pan* and *Auto zoom* (one or
+  neither, as in QGIS's form view) move the map to the current row.
+  *Previous change* and *Next change* move to the previous or next row that
+  is not Unchanged, among the rows shown. The switches are remembered.
 - **Zoom to selection** (button or right-click) selects the rows' features in
   the OLD and NEW layers, zooms to them and flashes them.
 - The help button explains the tool; the broom button clears the validation
@@ -603,6 +613,7 @@ python tests/qgis/test_compare_regression.py  # Compare exports == v1.1
 python tests/qgis/test_editing_qgis.py        # Explorer editing, forms, scopes, menus
 python tests/qgis/test_coded_qgis.py          # coded values, checked against QGIS's formatters
 python tests/qgis/test_compare_match_qgis.py  # Compare matching by location, flags, exports
+python tests/qgis/test_compare_map_qgis.py    # Compare's Map row: selection both ways, highlight
 python tests/qgis/make_screenshots.py docs/screenshots dark   # README images (made-up data)
 python tests/qgis/make_screenshots.py docs/screenshots light
 python tests/qgis/make_help_images.py         # Help pictures in help/ (made-up data)

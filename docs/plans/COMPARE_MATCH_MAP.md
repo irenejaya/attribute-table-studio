@@ -11,7 +11,7 @@ missing features:
 | Round | Content | Status |
 | --- | --- | --- |
 | 1 | Matching by location: the Match box, pairing points, lines and polygons, splits and merges | Built |
-| 2 | The map: selection both ways, auto pan or zoom, Previous / Next change, the current row's highlight | Planned |
+| 2 | The map: selection both ways, auto pan or zoom, Previous / Next change, the current row's highlight | Built |
 
 Each round is tested on QGIS 4.4 and then 3.44, committed and pushed to
 dev-v6, and shown with screenshots of made-up data before the next starts.
@@ -176,50 +176,93 @@ same step, unchanged from v1.1.
 
 ## Round 2: the map
 
-The compare window gets a map group in its review bar:
+Built. The map buttons have a row of their own, **Map**, under the Review
+row (the plan put them in the Review row, which has no room for eight
+buttons); Zoom to selection and Show on map moved there from the Review
+row:
 
 ```
- [Link selection] [Auto pan | Auto zoom]  [< Previous change] [Next change >]  [Zoom to selection]
+ Map  [Link selection]  [Highlight] [Auto pan] [Auto zoom]  [Previous change] [Next change]  [Zoom to selection] [Show on map]
 ```
 
 - **Link selection** (on by default, remembered): selecting rows selects
-  their features on both layers, without moving the map; selecting
-  features on the map (OLD or NEW) selects their rows. A row hidden by a
-  filter stays hidden; the status line says how many selected features
-  have no row showing. Turning it off leaves selections as they are.
-- **Auto pan** and **Auto zoom** (as in QGIS's form view; one or neither,
-  remembered): moving to a row pans or zooms the map to its pair. Off by
-  default.
-- **Previous change** and **Next change**: move to the previous or next
-  row that is not Unchanged, among the rows showing, in the table's
-  current sort. With Auto pan or Auto zoom on, the map follows.
-- **The current row's highlight**: the row's OLD feature outlined in the
-  OLD colour and its NEW feature filled in the NEW colour (half
-  transparent), drawn with QGIS's own temporary highlight, as the Identify
-  tool's. It moves with the current row and is cleared when the window
-  closes or Compare runs again. Nothing is added to the project.
-- **Zoom to selection** stays as it is.
+  their features on both layers, without moving the map; one cell is
+  enough. Selecting features on the map (OLD or NEW) selects their rows,
+  and the other layer then selects the features of those rows. A row
+  hidden by a filter stays hidden; the status line says how many selected
+  features have no row showing (hidden, or added after Compare). Turning
+  it off leaves selections as they are; turning it on selects the
+  features of the selected rows. A guard keeps the two directions from
+  triggering each other, and Zoom to selection's own selecting does not
+  change the rows.
+- **Highlight** (on by default, remembered): the current row's OLD
+  feature outlined in the OLD colour and its NEW feature filled in the
+  NEW colour (fill alpha 90 of 255), with QGIS's `QgsHighlight`. It moves
+  with the current row and goes when the row is filtered out, the
+  window closes, Compare runs again or a compared layer is removed. The
+  plan had it always on; it is a switch, as QGIS's form view's Highlight
+  button.
+- **Auto pan** and **Auto zoom** (one or neither, remembered, off by
+  default): as QGIS's form view, Auto pan centres the map on the row's
+  pair only when it is not wholly in view, and Auto zoom uses QGIS's
+  `zoomToFeatureExtent` (a point is centred at the same scale). Turning
+  one on moves the map to the current row at once.
+- **Previous change** and **Next change**: the previous or next row that is
+  not Unchanged, among the rows showing, in the table's current sort; the
+  row becomes current and selected, so the highlight, the map and the
+  linked selection follow. At the ends the status line says *No change
+  above* or *No change below*.
+- **Zoom to selection** and **Show on map** are unchanged.
 
 ### Code
 
-- `ui/geotable_compare.py`: the map group, the selection link (with a
-  guard so the two directions do not trigger each other), the current
-  row's highlight and the Previous / Next moves.
+- `ui/geotable_compare.py`: the Map row, the selection link (both ways,
+  with lookups from feature IDs to row keys built once a run and from row
+  keys to rows built again after a sort), the current row's highlight,
+  Auto pan and zoom, and the Previous / Next moves. A burst of row moves
+  is followed once (30 ms), and a drag over rows selects features once
+  (60 ms).
+- `core/settings.py`: `compare/linkSelection`, `compare/highlightRow`,
+  `compare/followMap` (`none`, `pan` or `zoom`).
 
 ### Tests
 
-- QGIS tests: rows to features and features to rows, on two layers and on
-  one layer compared with itself; filters hiding selected rows; auto pan
-  and zoom moving the map extent; Previous / Next over a filtered, sorted
-  table; the highlight made, moved and cleared; layers removed while the
+- `tests/qgis/test_compare_map_qgis.py`: the switches and their memory,
+  rows to features (rows, one cell, hidden rows left out, the link off and
+  on again, the map not moving), features to rows (either layer, the other
+  layer following, hidden rows counted, after a sort, nothing selected,
+  Zoom to selection), one layer compared with itself, the highlight (made,
+  moved, switched off and on, filtered out, Compare again, the window
+  closed), Auto pan and Auto zoom moving the map extent, Previous / Next
+  over a filtered, sorted table, and both layers removed in turn while the
   window is open.
-- Timing of selection both ways with 100,000 rows, reported here when
-  built.
+
+### Timing
+
+100,000 made-up polygons in each layer, compared by ID; one run each,
+headless, in seconds.
+
+| Step | QGIS 4.4 | QGIS 3.44 |
+| --- | --- | --- |
+| Rows to features: all rows | 0.26 | 0.32 |
+| Rows to features: every other row (50,000) | 0.25 | 0.28 |
+| Features to rows: all, first time (lookups built) | 0.55 | 0.59 |
+| Features to rows: all, again | 0.29 | 0.24 |
+| Features to rows: every other feature (50,000 separate rows) | 0.31 | 0.31 |
+| Features to rows: every tenth feature | 0.10 | 0.14 |
+| Features to rows: one feature | 0.03 | 0.06 |
+| Features to rows: one feature after a sort (row lookup built again) | 0.19 | 0.28 |
+| The current row's highlight | 0.005 | 0.003 |
+| Next change, with none below (whole table read) | 0.09 | 0.12 |
+
+The first build took 33 s to select 50,000 separate rows from the map: Qt
+compares a new table selection with the old one range by range. The old
+selection is now cleared first, which brought it to 0.31 s.
 
 ## Defaults chosen
 
 These can change before or after the build:
 
 - Distance: 1 unit of the NEW layer's CRS.
-- Link selection on; Auto pan and Auto zoom off.
+- Link selection and Highlight on; Auto pan and Auto zoom off.
 - Ambiguous pairs go to the lower feature ID.
