@@ -144,11 +144,12 @@ class KeptColumn:
 
     # ------------------------------------------------------------------
     def profile(self, mask=None, fids=None, fetch=None, bins=S.DEFAULT_BINS,
-                freq_limit=S.FREQ_LIMIT):
+                freq_limit=S.FREQ_LIMIT, coded=False):
         """Statistics of the records where *mask* is true (all of them when
         None), as stats.compute_profile gives them.  Dates need *fids* (the
         store's) and *fetch* (fid -> the original value) for the earliest
-        and latest values of a part."""
+        and latest values of a part.  *coded*: numbers are also counted
+        (see stats.builder)."""
         np = CP.np
         kind = self.kind
         if self.status is not None:
@@ -168,7 +169,10 @@ class KeptColumn:
             if not values.size:
                 return p
             if kind in F.NUMERIC:
-                S._numbers_from_sorted_np(p, np.sort(values), bins)
+                a = np.sort(values)
+                S._numbers_from_sorted_np(p, a, bins)
+                if coded:
+                    S.frequencies_from_sorted(p, a, freq_limit)
                 return p
             if records is None:
                 p.earliest, p.latest = self.earliest, self.latest
@@ -264,15 +268,16 @@ class Store:
             self._sorted = self.fids[self._order]
         return bool((np.sort(q) == self._sorted).all())
 
-    def profile(self, logical, scope_fids, fetch=None):
+    def profile(self, logical, scope_fids, fetch=None, coded=False):
         mask = self.mask(scope_fids)
-        return self.columns[logical].profile(mask, self.fids, fetch)
+        return self.columns[logical].profile(mask, self.fids, fetch, coded=coded)
 
-    def sorted_ids(self, logical, scope_fids, desc=False):
+    def sorted_ids(self, logical, scope_fids, desc=False, name=None):
         """The records of *scope_fids* sorted by kept column *logical*, as a
         new read sorted by that field would give them (NULL first ascending and
         last descending, ties in reading order), or None when the column cannot tell (yes / no
-        values, or NaN / unreadable values whose order is the read's)."""
+        values, or NaN / unreadable values whose order is the read's).
+        *name* sorts by the shown names (see compact.SortKeys.order)."""
         np = CP.np
         col = self.columns.get(logical)
         if col is None or col.kind == F.BOOL:
@@ -286,11 +291,17 @@ class Store:
             present, missing = records[st == 0], records[st == 1]
             where = np.cumsum(col.status == 0) - 1      # record -> its value
             keys = col.values[where[present]].astype(np.float64)   # sort_key: float(v)
+            if name is not None and col.kind in F.NUMERIC:
+                order = CP.order_by_name(keys, name, desc)
+                parts = [present[order], missing] if desc else [missing, present[order]]
+                return CP.ids(self.fids[np.concatenate(parts)])
         else:
             codes = col.codes[records]
             present, missing = records[codes >= 0], records[codes < 0]
             labels = col.labels
-            ranked = sorted(range(len(labels)), key=lambda c: (labels[c].lower(), labels[c]))
+            ranked = sorted(range(len(labels)),
+                            key=(lambda c: CP.name_key(name, labels[c])) if name
+                            else (lambda c: (labels[c].lower(), labels[c])))
             rank = np.empty(len(labels), dtype=np.int64)
             rank[np.asarray(ranked, dtype=np.int64)] = np.arange(len(labels))
             keys = rank[codes[codes >= 0]]

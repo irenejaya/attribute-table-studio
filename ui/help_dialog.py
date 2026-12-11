@@ -83,6 +83,21 @@ takes seconds. They take memory while the explorer is open (about 600 MB for
 10 million records of 5 fields): <b>Settings › Memory for fast filters</b>
 sets how much (automatic: about 10 % of the computer's memory). An edit or a
 field change lets them go and the next read keeps them again.</p>
+<h4>Coded values</h4>
+<p>A field with a <b>Value Map</b>, <b>Value Relation</b> or <b>Relation
+Reference</b> widget (<i>Layer Properties › Attributes Form</i>) shows its
+names, as QGIS's attribute table does: <i>Residential</i>, not the stored
+<i>R</i>. A stored value the widget has no name for shows as QGIS shows it,
+in brackets: <i>(X)</i>. A <b>Date/Time</b> widget's display format is used
+as well. Hover a cell for its stored value; <b>Copy Raw Value</b>
+(right-click a cell) copies it. The statistics cards, the value list, Find,
+Visualize Statistics and sorting follow the names, and typed text filters
+(contains, equals, starts with and their "not" twins) match the names.
+Number filters still compare the stored codes, and Copy of rows, exports and
+the Field Calculator use the stored values. Reading and counting work on the
+stored values, so big layers are as fast as before. A Value Relation or
+Relation Reference whose other table has more than 100,000 records shows
+the stored values; its column name's tooltip says so.</p>
 <h4>Selection and map</h4>
 <p>Select features with the tick boxes / row numbers (a click selects only
 that feature, Ctrl+click adds or removes it, Shift+click or a drag selects a
@@ -312,7 +327,9 @@ the bar), in text fields that can be edited: <b>Replace</b> (Enter in the
 Replace box) changes the framed match and moves on; <b>Replace All</b>
 (<b>Ctrl+Alt+Enter</b>) changes every match in the records shown as one
 undo step, unsaved until <b>Save edits</b>. Number, date and true / false
-matches are found but never replaced. With a regular expression, $1 … $99
+matches are found but never replaced, and neither are the names of a field
+with a Value Map, Value Relation or Relation Reference (Find matches the
+names, the field holds the codes). With a regular expression, $1 … $99
 put back a group and $&amp; the whole match.</p>
 """
 

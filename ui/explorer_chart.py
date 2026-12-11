@@ -711,9 +711,13 @@ class ChartPanel(QWidget):
         if C.chart_kind(kind) == C.HISTOGRAM and self.col is None:
             opts["bins"] = None              # the default for the data
 
+        model = exp.model
+        shown = model.shown.get(idx) if idx >= 0 and model.shows_names(idx) else None
+
         def work(job, spec=spec, idx=idx, kind=kind, name=name, split_idx=split_idx,
-                 split=split, split_expr=split_expr, opts=opts, sel_ids=sel_ids):
-            col = C.read(spec, job, idx, kind, name, split_idx, split, split_expr)
+                 split=split, split_expr=split_expr, opts=opts, sel_ids=sel_ids,
+                 shown=shown):
+            col = C.read(spec, job, idx, kind, name, split_idx, split, split_expr, shown)
             if opts["bins"] is None:
                 st = col.stats
                 opts["bins"] = C.default_bins(col.size, kind, st.get("min"), st.get("max"))

@@ -73,11 +73,12 @@ def _expand(template, m):
     return _DOLLAR.sub(one, template)
 
 
-def search(source, fids, fields, cols, matcher, job, step=2000):
+def search(source, fids, fields, cols, matcher, job, step=2000, shown=None):
     """Matching cells of the records *fids* (in table order) in the columns
     *cols* (logical indexes, left to right as shown): a sorted array of
     ``row * len(cols) + position``.  *fields* are the layer's QgsFields by
-    logical index; *source* a QgsVectorLayerFeatureSource."""
+    logical index; *source* a QgsVectorLayerFeatureSource; *shown* (logical
+    index -> labels.Shown) the columns that show names for their values."""
     from qgis.core import QgsFeatureRequest       # the matcher works without QGIS
     from .compat import NO_GEOMETRY
     from .scan import FID_FILTER_LIMIT
@@ -92,6 +93,7 @@ def search(source, fids, fields, cols, matcher, job, step=2000):
     if len(rows) <= FID_FILTER_LIMIT:
         req.setFilterFids(list(rows))
     total, done = len(rows), 0
+    named = [(shown or {}).get(col) for col in cols]
     from .gdal_guard import quiet_gdal
     with quiet_gdal():
         for feat in source.getFeatures(req):
@@ -102,7 +104,11 @@ def search(source, fids, fields, cols, matcher, job, step=2000):
             base = row * n
             for k, col in enumerate(cols):
                 value = attrs[col]
-                if not F.is_null(value) and matcher.matches(F.cell_text(fields[col], value)):
+                if F.is_null(value):
+                    continue
+                s = named[k]
+                if matcher.matches(F.cell_text(fields[col], value) if s is None
+                                   else s.text(value)):
                     hits.append(base + k)
             done += 1
             if done % step == 0:

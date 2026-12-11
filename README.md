@@ -83,6 +83,19 @@ by the records shown in the table when that is different: **9,434 (484)**.
   Columns combine with AND, values within a column with OR. Invalid input is
   outlined red and the last valid result stays. The ✕ in a filter box clears
   it (also for *is one of*); the value list sorts by value or by records.
+- **Coded values** show as QGIS's attribute table shows them: a field with a
+  *Value Map*, *Value Relation* or *Relation Reference* widget (*Layer
+  Properties › Attributes Form*) shows its names, not the stored codes
+  (*Residential*, not *R*; a code without a name shows in brackets, *(X)*),
+  and a *Date/Time* widget's display format is used. Hover a cell for its
+  stored value; *Copy Raw Value* (right-click a cell) copies it. The
+  statistics cards, the value list, Find, Visualize Statistics and sorting
+  follow the names; typed text filters (contains, equals, starts with and
+  their "not" twins) match them. Number filters still compare the stored
+  codes; Copy of rows, exports and the Field Calculator use the stored
+  values. Reading and counting work on the stored values, so big layers
+  are as fast as before. A Value Relation or Relation Reference whose other
+  table has more than 100,000 records shows the stored values.
 - **Scope rules**: profiles describe exactly the filtered records (not just
   the visible screen). NULL is missing; zero and empty text are values.
   Sorting and hiding columns never change the population.
@@ -151,7 +164,9 @@ by the records shown in the table when that is different: **9,434 (484)**.
   expression* refine it. Matches are tinted and counted, *Enter* / *Shift+Enter*
   (or F3) move between them and *Escape* closes the bar. While editing,
   *Replace* changes the framed match and *Replace All* every match in the
-  records shown, as one undo step, in editable text fields only.
+  records shown, as one undo step, in editable text fields only (not a
+  field that shows names: Find matches the names, the field holds the
+  codes).
 
   ![Find and Replace](docs/screenshots/dark_find_replace.png)
 - *Ctrl+Home* / *Ctrl+End* jump to the first / last record, *Page Up* /
@@ -524,6 +539,7 @@ plugin.py              toolbar, menu, shortcuts, layer menu, window registry
 core/                  UI-free engines (pure Python where possible)
   fields.py            field kinds, NULL handling, formatting
   stats.py             column profiles
+  labels.py            coded values: the names a field's widget shows
   filters.py           column filters → QGIS expressions
   pivot.py             pivot engine; pivot_chart.py its chart's bars
   plots.py             Data Plot: compact reading, binning, aggregation, trends,
@@ -569,6 +585,7 @@ python tests/qgis/test_suite_qgis.py          # end-to-end: the tools together
 python tests/qgis/test_data_plot_qgis.py      # Data Plot: every type's numbers, selection, saving
 python tests/qgis/test_compare_regression.py  # Compare exports == v1.1
 python tests/qgis/test_editing_qgis.py        # Explorer editing, forms, scopes, menus
+python tests/qgis/test_coded_qgis.py          # coded values, checked against QGIS's formatters
 python tests/qgis/make_screenshots.py docs/screenshots dark   # README images (made-up data)
 python tests/qgis/make_screenshots.py docs/screenshots light
 python tests/qgis/make_help_images.py         # Help pictures in help/ (made-up data)

@@ -293,6 +293,7 @@ class FieldHeader(QHeaderView):
         vp = self.viewport()
         for logical, (fld, kind) in enumerate(zip(panel.model.fields, panel.model.kinds)):
             cell = FilterCell(logical, fld.name(), kind, self.theme, panel.metrics, vp)
+            cell.shown = panel.model.shown.get(logical)
             cell.values_provider = panel.header._provide_values
             if kind == F.BOOL:
                 panel.header._make_bool_menu(cell)

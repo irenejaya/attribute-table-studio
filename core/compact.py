@@ -238,6 +238,39 @@ def _with_nulls(present, missing, desc, xp=None):
     return list(parts[0]) + list(parts[1])
 
 
+def name_key(name, value):
+    """Sort key of *value* by its shown name, then by itself."""
+    shown = name(value)
+    return (shown.lower(), shown, sort_value(value))
+
+
+def sort_value(value):
+    return (0, value) if isinstance(value, (int, float)) else (1, str(value).lower(),
+                                                               str(value))
+
+
+def order_by_name(vals, name, desc=False):
+    """Positions of numbers *vals* (a list or a numpy array) sorted by
+    their shown names, ties in reading order (also descending).  The values
+    are sorted once; the blocks of equal values are then put in the order
+    of their names, without a second sort."""
+    xp = _np()
+    if xp is None or isinstance(vals, list):
+        keyed = {v: name_key(name, v) for v in set(vals)}
+        # Python's sort keeps ties in reading order, also reversed
+        return sorted(range(len(vals)), key=lambda i: keyed[vals[i]], reverse=desc)
+    o = xp.argsort(vals, kind="stable")
+    sv = vals[o]
+    starts = xp.flatnonzero(xp.concatenate(([True], sv[1:] != sv[:-1])))
+    ends = xp.append(starts[1:], sv.size)
+    distinct = sv[starts].tolist()
+    blocks = sorted(range(len(distinct)), key=lambda i: name_key(name, distinct[i]),
+                    reverse=desc)
+    if len(blocks) == 1:
+        return o
+    return xp.concatenate([o[starts[i]:ends[i]] for i in blocks])
+
+
 class SortKeys:
     """The sort key of each record as a scan reads it, kept compact:
     numbers and dates as 8-byte values, text as codes.  :meth:`order`
@@ -309,9 +342,10 @@ class SortKeys:
     def __len__(self):
         return len(self.null)
 
-    def order(self, desc=False):
+    def order(self, desc=False, name=None):
         """Row numbers in sorted order (numpy array, or a list without
-        numpy)."""
+        numpy).  *name* (value -> shown text: a Value Map's description)
+        sorts by the shown names instead, as QGIS's attribute table does."""
         xp = _np()
         n = len(self.null)
         present = [i for i in range(n) if not self.null[i]] if xp is None else \
@@ -320,8 +354,15 @@ class SortKeys:
         missing = [i for i in range(n) if self.null[i]] if xp is None else \
             xp.flatnonzero(xp.frombuffer(self.null, dtype=xp.uint8) == 1) if n else \
             xp.zeros(0, dtype=xp.int64)
+        if self.mode == "num" and name is not None and len(present):
+            vals = list(self.vals) if xp is None else xp.frombuffer(self.vals,
+                                                                    dtype=xp.float64)
+            o = order_by_name(vals, name, desc)
+            o = [present[i] for i in o] if xp is None else present[o]
+            return _with_nulls(o, missing, desc, xp)
         if self.mode == "text":
-            labels = sorted(self.index, key=lambda t: (t.lower(), t))
+            labels = sorted(self.index, key=(lambda t: name_key(name, t)) if name
+                            else (lambda t: (t.lower(), t)))
             rank = {t: r for r, t in enumerate(labels)}
             by_code = [0] * len(self.index)
             for text, code in self.index.items():

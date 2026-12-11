@@ -24,7 +24,7 @@ import heapq
 import math
 from array import array
 from collections import Counter
-from itertools import chain
+from itertools import chain, groupby
 
 from . import compact as CP
 from . import fields as F
@@ -261,10 +261,18 @@ TEXT_LIMIT = 2000000             # distinct texts kept by one read, all columns
 _CHUNK = 262144                  # values turned into Python numbers at a time
 
 
-def builder(kind, keep=False):
+def builder(kind, keep=False, coded=False):
     """A builder for a field of *kind*: ``add(value)`` per record, then
     ``profile()``.  *keep*: it also remembers each record's value (see
-    :mod:`.keep`), so later scopes are worked out without reading again."""
+    :mod:`.keep`), so later scopes are worked out without reading again.
+    *coded*: a number field whose widget shows names (a Value Map of
+    codes) also counts each value, as a text field does."""
+    b = _builder(kind, keep)
+    b.coded = coded and kind in F.NUMERIC
+    return b
+
+
+def _builder(kind, keep):
     if keep:
         if kind in F.NUMERIC:
             return KeepNumberBuilder(kind)
@@ -337,6 +345,7 @@ def shed(builders, limit=TEXT_LIMIT):
 
 class _Builder:
     dropped = False
+    coded = False
 
     def __init__(self, kind):
         self.kind = kind
@@ -415,9 +424,13 @@ class NumberBuilder(_Builder):
         if a is None:
             nums = sorted(values)
             _numbers_from_sorted(p, nums, bins)
+            if self.coded:
+                frequencies_from_sorted(p, nums)
         else:
             a.sort()                     # in place: the builder is done
             _numbers_from_sorted_np(p, a, bins)
+            if self.coded:
+                frequencies_from_sorted(p, a)
         self.values = None
         return p
 
@@ -665,10 +678,13 @@ class KeepNumberBuilder(_Keep, NumberBuilder):
         if not n:
             return p
         a = _view(values)
-        if a is None:
-            _numbers_from_sorted(p, sorted(values), bins)
+        a = sorted(values) if a is None else CP.np.sort(a)     # a copy: kept in order
+        if isinstance(a, list):
+            _numbers_from_sorted(p, a, bins)
         else:
-            _numbers_from_sorted_np(p, CP.np.sort(a), bins)    # a copy: kept in order
+            _numbers_from_sorted_np(p, a, bins)
+        if self.coded:
+            frequencies_from_sorted(p, a)
         return p
 
 
@@ -828,6 +844,26 @@ def _np_distinct(a):
     if not a.size:
         return 0
     return 1 + int((a[1:] != a[:-1]).sum())
+
+
+def frequencies_from_sorted(p, a, freq_limit=FREQ_LIMIT):
+    """The count of each value of sorted numbers *a* (a list or a numpy
+    array) as a text field's frequencies: (value, count) most common first,
+    then by value."""
+    np = CP.np
+    if isinstance(a, list) or np is None:
+        rows = [(v, sum(1 for _x in run)) for v, run in groupby(a)]
+        rows.sort(key=lambda vc: (-vc[1], vc[0]))
+    else:
+        if not a.size:
+            return
+        starts = np.flatnonzero(np.concatenate(([True], a[1:] != a[:-1])))
+        counts = np.diff(np.append(starts, a.size))
+        values = a[starts]
+        order = np.lexsort((values, -counts))[:freq_limit + 1]
+        rows = [(values[i].item(), int(counts[i])) for i in order]
+    p.frequencies_truncated = len(rows) > freq_limit
+    p.frequencies = rows[:freq_limit]
 
 
 def _np_left(a, x):

@@ -40,6 +40,7 @@ from qgis.PyQt.QtWidgets import (
 from ..core import export as X
 from ..core import fields as F
 from ..core import filters as FL
+from ..core import labels as LB
 from ..core import stats as S
 from ..core import stats_tables as ST
 from ..core.compat import QAction, QActionGroup
@@ -60,6 +61,17 @@ class ProfileCard(QWidget):
     clicked = pyqtSignal(int)
 
     PAD = 8
+    shown = None                         # labels.Shown: the column shows names
+
+    def names(self):
+        """The column shows names for its stored values (a Value Map ...)."""
+        return self.shown is not None and self.shown.kind != LB.DATE
+
+    def value_name(self, value):
+        """A category's text: its shown name, "(blank)" for an empty text."""
+        if value == "":
+            return "(blank)"
+        return self.shown.text(value) if self.names() else value
 
     def __init__(self, logical, name, kind, theme, metrics, parent=None):
         super().__init__(parent)
@@ -109,7 +121,7 @@ class ProfileCard(QWidget):
         tip = (f"<b>{self.name}</b> · {F.KIND_LABELS.get(self.kind, '')}<br>"
                f"Records: {p.count:,}<br>Missing (NULL): {p.missing:,}"
                f"<br>Distinct (non-NULL): {p.distinct:,}")
-        if self.kind in F.NUMERIC and p.valid:
+        if self.kind in F.NUMERIC and p.valid and not self.names():
             tip += (f"<br>Mean: {F.format_number(p.mean)}"
                     f"<br>Median: {F.format_number(p.median)}")
         if p.invalid:
@@ -173,6 +185,8 @@ class ProfileCard(QWidget):
             self._paint_message(p, body, "No records in scope")
         elif prof.non_null == 0:
             self._paint_big(p, body, "0", "All values missing")
+        elif self.names() and prof.frequencies:
+            self._paint_categories(p, body, prof)
         elif self.kind in F.NUMERIC:
             self._paint_numeric(p, body, prof)
         elif self.kind in F.TEMPORAL:
@@ -214,7 +228,7 @@ class ProfileCard(QWidget):
         y = rect.top()
         for value, _count, share in top[:rows]:
             r = QRect(rect.left(), y, rect.width(), row_h)
-            text = "Other classes" if value is None else (value if value != "" else "(blank)")
+            text = "Other classes" if value is None else self.value_name(value)
             p.setPen(self._c["text_dim"] if value is None else self._c["text"])
             pct = fmt_pct(_count, prof.non_null)
             pw = sfm.horizontalAdvance(pct) + 6
@@ -223,8 +237,10 @@ class ProfileCard(QWidget):
                        sfm.elidedText(text, Qt.TextElideMode.ElideRight, r.width() - pw))
             p.setPen(self._c["text_dim"])
             p.drawText(r, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, pct)
-            self._rows.append((QRectF(r), f"<b>{text}</b><br><b>{_count:,}</b> records "
-                                          f"({pct} of non-NULL)"))
+            stored = (f"<br>Stored value: {F.display_value(value)}"
+                      if self.names() and value is not None else "")
+            self._rows.append((QRectF(r), f"<b>{text}</b>{stored}<br><b>{_count:,}</b> "
+                                          f"records ({pct} of non-NULL)"))
             y += row_h
 
     def _paint_hist(self, p, rect, bins):
@@ -398,6 +414,7 @@ class FilterCell(QFrame):
         self.op = FL.default_operator(kind)
         self.values = []
         self.values_provider = None        # callable(logical) -> [(raw, label, count)]
+        self.shown = None                  # labels.Shown: the column shows names
         self._error = ""
         self._bool_set = False             # boolean cells: a value was chosen
 
@@ -540,9 +557,18 @@ class FilterCell(QFrame):
     def _values_summary(self):
         if not self.values:
             return ""
-        shown = ", ".join(F.display_value(v) for v in self.values[:3])
+        shown = ", ".join(self._value_text(v) for v in self.values[:3])
         more = f" +{len(self.values) - 3}" if len(self.values) > 3 else ""
         return shown + more
+
+    def _value_text(self, v):
+        if self.shown is not None and not F.is_null(v):
+            return self.shown.text(v)
+        return F.display_value(v)
+
+    def name_of(self):
+        """value -> shown text, for describing the filter, or None."""
+        return self.shown.text if self.shown is not None else None
 
     def _on_text_changed(self, _text):
         self._update_state()
@@ -610,7 +636,7 @@ class FilterCell(QFrame):
         elif self.current_filter() is not None:
             state = "active"
             self.setToolTip(f"<b>Active filter</b><br>"
-                            f"{self.column_filter().describe()}")
+                            f"{self.column_filter().describe(self.name_of())}")
         else:
             state = ""
             self.setToolTip(f"Filter {self.name}")
@@ -628,7 +654,8 @@ class FilterCell(QFrame):
             return
         entries = self.values_provider(self.logical)
         picker = ValuePicker(self.name, entries, self.values, self.theme,
-                             self.metrics, self, exclude=self._excluding())
+                             self.metrics, self, exclude=self._excluding(),
+                             by_name=self.shown is not None and self.shown.by_name)
         picker.applied.connect(self._on_values_applied)
         picker.move(self._popup_pos(picker))
         picker.show()
@@ -679,12 +706,14 @@ class FilterCell(QFrame):
 
 class _ValueItem(QTreeWidgetItem):
     """A row of the value list.  Values sort by type (numbers as numbers),
-    records as numbers; the NULL entry stays at the top either way."""
+    or in the order given (*order*: names of coded values), records as
+    numbers; the NULL entry stays at the top either way."""
 
-    def __init__(self, texts, raw, count):
+    def __init__(self, texts, raw, count, order=None):
         super().__init__(texts)
         self.is_null = raw is None
-        value_key = F.sort_key(F.group_value(raw))
+        value_key = ((0, order) if order is not None
+                     else F.sort_key(F.group_value(raw)))
         self.keys = (value_key, (-1 if count is None else count, value_key))
 
     def __lt__(self, other):
@@ -703,7 +732,7 @@ class ValuePicker(QFrame):
     applied = pyqtSignal(list)
 
     def __init__(self, name, entries, current, theme, metrics, parent=None,
-                 exclude=False):
+                 exclude=False, by_name=False):
         super().__init__(parent, Qt.WindowType.Popup)
         self.setObjectName("gtsPopup")
         self.setFrameShape(QFrame.Shape.StyledPanel)
@@ -742,9 +771,9 @@ class ValuePicker(QFrame):
         self.tree.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         current_keys = {F.group_value(v) for v in current}
         null_colour = QColor(theme.data_null)
-        for raw, text, count in entries:
+        for pos, (raw, text, count) in enumerate(entries):
             item = _ValueItem([text, "" if count is None else f"{count:,}"],
-                              raw, count)
+                              raw, count, pos if by_name else None)
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(0, Qt.CheckState.Checked
                                if F.group_value(raw) in current_keys
@@ -762,7 +791,8 @@ class ValuePicker(QFrame):
         self.tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.tree.header().setSectionResizeMode(
             1, QHeaderView.ResizeMode.ResizeToContents)
-        # the list arrives sorted by value; clicking a heading re-sorts it
+        # the list arrives sorted by value (by name for coded values);
+        # clicking a heading re-sorts it
         self.tree.header().setSortIndicator(0, Qt.SortOrder.AscendingOrder)
         self.tree.header().setSortIndicatorShown(True)
         self.tree.setSortingEnabled(True)
@@ -926,7 +956,10 @@ class ExplorerHeader(QHeaderView):
         self._flash = None
 
     # ------------------------------------------------------------------
-    def rebuild(self, fields, kinds):
+    def rebuild(self, fields, kinds, shown=None):
+        """Cards and filter boxes for *fields*; *shown* (logical index ->
+        labels.Shown) the columns that show names for their values."""
+        shown = shown or {}
         self.selected_cols = set()
         for w in list(self.cards.values()) + list(self.cells.values()):
             w.deleteLater()
@@ -936,8 +969,10 @@ class ExplorerHeader(QHeaderView):
             card = ProfileCard(logical, fld.name(), kind, self.theme,
                                self.metrics, vp)
             card.clicked.connect(self.profileClicked.emit)
+            card.shown = shown.get(logical)
             cell = FilterCell(logical, fld.name(), kind, self.theme,
                               self.metrics, vp)
+            cell.shown = shown.get(logical)
             cell.changed.connect(self.filterChanged.emit)
             cell.widthWanted.connect(self._grow_section)
             cell.values_provider = self._provide_values
@@ -1184,7 +1219,7 @@ class ProfileDetails(QFrame):
     chartRequested = pyqtSignal()                  # Visualize Statistics
 
     def __init__(self, logical, name, kind, profile, scope_text, theme,
-                 metrics, parent=None, meta=None):
+                 metrics, parent=None, meta=None, shown=None):
         super().__init__(parent, Qt.WindowType.Popup)
         self.setObjectName("gtsPopup")
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
@@ -1221,13 +1256,13 @@ class ProfileDetails(QFrame):
         scope.setWordWrap(True)
         lay.addWidget(scope)
 
-        self.summary = ST.summary(profile, kind)
-        self.dist = ST.distribution(profile, kind)
+        self.summary = ST.summary(profile, kind, shown)
+        self.dist = ST.distribution(profile, kind, shown)
         self.summary_view = self._summary_table(metrics)
         lay.addWidget(self.summary_view)
         self.dist_view = None
         if self.dist is not None:
-            if kind in F.NUMERIC or kind in F.TEMPORAL:
+            if self.dist.bins:
                 self.dist_view = self._bins_table()
                 lay.addWidget(self.dist_view)
             else:
@@ -1302,11 +1337,11 @@ class ProfileDetails(QFrame):
     def _fill_dist(self, tree):
         tree.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         tree.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectItems)
-        for raw, shown in zip(self.dist.rows, self.dist.shown):
+        for raw, shown, key in zip(self.dist.rows, self.dist.shown, self.dist.keys):
             item = QTreeWidgetItem(list(shown))
             for col, value in enumerate(raw):
                 item.setData(col, RAW, value)
-            item.setData(0, Qt.ItemDataRole.UserRole, raw[0])
+            item.setData(0, Qt.ItemDataRole.UserRole, key)
             item.setTextAlignment(1, Qt.AlignmentFlag.AlignRight)
             item.setTextAlignment(2, Qt.AlignmentFlag.AlignRight)
             tree.addTopLevelItem(item)
@@ -1330,8 +1365,11 @@ class ProfileDetails(QFrame):
         dim = QColor(theme.text_dim)
         for i in range(tree.topLevelItemCount()):
             item = tree.topLevelItem(i)
-            if item.text(0) != item.data(0, Qt.ItemDataRole.UserRole):
+            if item.text(0) != item.data(0, RAW):          # (empty string) and the like
                 item.setForeground(0, dim)
+            elif item.data(0, Qt.ItemDataRole.UserRole) != item.data(0, RAW):
+                item.setToolTip(0, "Stored value: " + F.display_value(
+                    item.data(0, Qt.ItemDataRole.UserRole)))
         self._size_dist_columns(tree)
         tree.setToolTip("Double-click a value to filter the column to it")
         tree.itemDoubleClicked.connect(self._on_value)
