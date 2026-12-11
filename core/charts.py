@@ -124,6 +124,7 @@ class Column:
         self.codes = array("i")
         self.labels = []
         self.counts = []
+        self.shown = None            # labels.Shown: bars named as the widget shows
         self.unlisted = 0            # records of values beyond CATEGORY_CAP
         self.sort_keys = None        # numbers as categories: value per code
         self.null_fids = array("q")  # numbers / dates: the NULL records
@@ -200,21 +201,25 @@ def _bool_key(v):
 
 
 def read(spec, job, field_idx, kind, name, split_idx=None, split_name=None,
-         split_expr=None):
+         split_expr=None, shown=None):
     """Read the scope of *spec* (a :class:`.scan.ScanSpec`) into a
     :class:`Column`; runs inside a background job.  Split by is a field
     (*split_idx*) or a QGIS expression (*split_expr*, evaluated for every
-    record; an evaluation error counts as NULL)."""
+    record; an evaluation error counts as NULL).  *shown* (labels.Shown):
+    the field's widget shows names, which name the bars."""
     from .read_lane import reading
 
     with reading(job):                       # one big read at a time (see scan)
-        return _read(spec, job, field_idx, kind, name, split_idx, split_name, split_expr)
+        return _read(spec, job, field_idx, kind, name, split_idx, split_name, split_expr,
+                     shown)
 
 
-def _read(spec, job, field_idx, kind, name, split_idx, split_name, split_expr):
+def _read(spec, job, field_idx, kind, name, split_idx, split_name, split_expr,
+          shown=None):
     from .scan import stream
 
     col = Column(kind, name)
+    col.shown = shown
     attrs = [field_idx] + ([split_idx] if split_idx is not None else [])
     geometry = False
     exp = ctx = None
@@ -305,7 +310,7 @@ def _read(spec, job, field_idx, kind, name, split_idx, split_name, split_expr):
                 split_append(split_code(feat))
         col.labels = [None] * len(index)
         for key, code in index.items():
-            col.labels[code] = key
+            col.labels[code] = key if shown is None or key == "" else shown.text(key)
     else:
         values_append = col.values.append
         null_append = col.null_fids.append
@@ -617,6 +622,8 @@ def _number_categories(col):
     col.sort_keys = values
     if col.kind == F.TIME:
         col.labels = [F.key_to_text(v, F.TIME) for v in values]
+    elif col.shown is not None:
+        col.labels = [col.shown.text(v) for v in values]     # the widget's names
     else:
         col.labels = [F.plain_number(v) for v in values]     # each bar names a value
     col._np_cache.pop("codes", None)

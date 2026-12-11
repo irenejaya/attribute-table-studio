@@ -60,7 +60,7 @@ class ScanSpec:
 
 
 def scan(spec, job, attr_idxs=(), want_fids=True, sort=None, sort_expr=None,
-         builders=None, raw_order=False, urgent=True):
+         builders=None, raw_order=False, urgent=True, sort_name=None):
     """Read the scope.
 
     Returns (fids, columns) where columns[i] holds the raw values of
@@ -77,7 +77,8 @@ def scan(spec, job, attr_idxs=(), want_fids=True, sort=None, sort_expr=None,
     distinct texts), not a Python object per value.  *raw_order* keeps the
     ids in the order they were read (the builders' order: kept columns).
     *urgent* reads go first in the read lane (Attribute Explorer's; see
-    :mod:`.read_lane`).
+    :mod:`.read_lane`).  *sort_name* (value -> shown text) sorts *sort* by
+    the names its widget shows (see :mod:`.labels`).
     """
     attr_idxs = list(attr_idxs)
     sort_idx, desc = sort if sort else (None, False)
@@ -159,7 +160,7 @@ def scan(spec, job, attr_idxs=(), want_fids=True, sort=None, sort_expr=None,
 
     order = None
     if sorting:
-        order = keys.order(desc)
+        order = keys.order(desc, sort_name if sort_exp is None else None)
         keys = None
     elif fids is not None and not raw_order and not CP.ascending(fids):
         if collect and attr_idxs:

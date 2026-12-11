@@ -83,6 +83,21 @@ takes seconds. They take memory while the explorer is open (about 600 MB for
 10 million records of 5 fields): <b>Settings › Memory for fast filters</b>
 sets how much (automatic: about 10 % of the computer's memory). An edit or a
 field change lets them go and the next read keeps them again.</p>
+<h4>Coded values</h4>
+<p>A field with a <b>Value Map</b>, <b>Value Relation</b> or <b>Relation
+Reference</b> widget (<i>Layer Properties › Attributes Form</i>) shows its
+names, as QGIS's attribute table does: <i>Residential</i>, not the stored
+<i>R</i>. A stored value the widget has no name for shows as QGIS shows it,
+in brackets: <i>(X)</i>. A <b>Date/Time</b> widget's display format is used
+as well. Hover a cell for its stored value; <b>Copy Raw Value</b>
+(right-click a cell) copies it. The statistics cards, the value list, Find,
+Visualize Statistics and sorting follow the names, and typed text filters
+(contains, equals, starts with and their "not" twins) match the names.
+Number filters still compare the stored codes, and Copy of rows, exports and
+the Field Calculator use the stored values. Reading and counting work on the
+stored values, so big layers are as fast as before. A Value Relation or
+Relation Reference whose other table has more than 100,000 records shows
+the stored values; its column name's tooltip says so.</p>
 <h4>Selection and map</h4>
 <p>Select features with the tick boxes / row numbers (a click selects only
 that feature, Ctrl+click adds or removes it, Shift+click or a drag selects a
@@ -217,7 +232,12 @@ joined or virtual field, are greyed with the reason on hover.
 <li><b>Join table</b> (beside <i>New field</i>; no editing needed) adds a
 QGIS layer join, as <i>Layer Properties › Joins</i> does. Choose the
 <b>Join layer</b> in the box, or drop a CSV, Excel, GeoPackage or shapefile
-on the window from your file manager. Under <b>Field match</b> the two fields
+on the window from your file manager. The box's list has a search box and
+shows the layers under their Layers panel groups: type part of a layer's name
+or a group's name, and each match shows its groups (<i>Planning › Zoning</i>),
+so two layers with the same name can be told apart; ↑ ↓ and Enter pick one.
+The button beside the box uses the layer selected in the Layers panel.
+Under <b>Field match</b> the two fields
 are proposed (a field name both share) and the window counts how many records
 will match before you join: values match as text (12, 12.0 and "12" are the
 same), NULL never matches, and when a join value repeats a record gets the
@@ -227,7 +247,11 @@ QGIS's default prefix (the join layer's name and _) unless you tick
 <b>Custom field name prefix</b>, as in QGIS's own window; a name the layer
 already has is left out by QGIS, and the window says so. A dropped file
 becomes a layer of the project when you press <b>OK</b>. <i>Joins on this layer</i> lists the joins, each
-with Remove.</li>
+with Remove. As in <i>Layer Properties › Joins</i>, nothing changes until
+<b>OK</b>: Remove marks a join (struck through, with <i>Undo</i> to keep it);
+<b>OK</b> removes the marked joins and adds the new join, if a join layer is
+chosen (choose <i>No layer</i> in the box to only remove); <b>Cancel</b>
+leaves the layer as it was.</li>
 <li>Closing the explorer while the layer has unsaved edits asks: save and
 close, close and keep the layer's edits, or cancel. Nothing is discarded
 without asking.</li>
@@ -303,7 +327,9 @@ the bar), in text fields that can be edited: <b>Replace</b> (Enter in the
 Replace box) changes the framed match and moves on; <b>Replace All</b>
 (<b>Ctrl+Alt+Enter</b>) changes every match in the records shown as one
 undo step, unsaved until <b>Save edits</b>. Number, date and true / false
-matches are found but never replaced. With a regular expression, $1 … $99
+matches are found but never replaced, and neither are the names of a field
+with a Value Map, Value Relation or Relation Reference (Find matches the
+names, the field holds the codes). With a regular expression, $1 … $99
 put back a group and $&amp; the whole match.</p>
 """
 
@@ -464,7 +490,7 @@ COMPARE_HELP = """
 <p><b>What it is for:</b> tracking what changed between two versions of the
 same dataset - an <b>OLD</b> baseline (for example the last issued layer)
 and a <b>NEW</b> update (for example a revised delivery). Every feature is
-matched by a unique ID and reported as <b>Added</b>, <b>Deleted</b>,
+matched by a unique ID, by location, or both, and reported as <b>Added</b>, <b>Deleted</b>,
 <b>Modified</b> or <b>Unchanged</b>, so you can check an update value by
 value, decide which changes to accept, and keep a record of that review.
 Your layers are <b>never edited</b>.</p>
@@ -472,14 +498,43 @@ Your layers are <b>never edited</b>.</p>
 <ol>
 <li>Pick the <b>OLD</b> and <b>NEW</b> layers (<b>Swap</b> exchanges
 them).</li>
+<li>Choose how records are paired in <b>Match</b>: <b>By ID field</b>,
+<b>By location</b>, or <b>By ID, then location</b> (see below).</li>
 <li>Choose the <b>Join field</b> - the unique ID present in both layers
-(for example a parcel or asset ID).</li>
+(for example a parcel or asset ID). By location, set the <b>Distance</b>
+instead: how far apart two records can be and still pair, in the NEW
+layer's units.</li>
 <li>Optionally limit the attributes with <b>Field(s) to Compare</b>, and
 tick <b>Compare geometry</b> to compare the shapes too.</li>
 <li>Press <b>Validate Data</b> to check for duplicate or missing IDs and
 field differences (the broom button clears these results).</li>
 <li>Press <b>Compare OLD → NEW</b>.</li>
 </ol>
+<h4>Matching by location</h4>
+<p>For layers without a shared ID, for example a survey redone from scratch.
+Both layers must be points, lines or polygons; a layer in another CRS is
+reprojected to the NEW layer's CRS for the match.</p>
+<ul>
+<li><b>Points</b> pair with the nearest point within the distance.</li>
+<li><b>Lines and polygons</b> pair with the feature they share the most
+with (the overlap, or for lines the length within the distance); without
+an overlap, the nearest within the distance.</li>
+<li>The best pairs are taken first and each record pairs once. A record
+with no pair is Added (NEW) or Deleted (OLD).</li>
+<li><b>By ID, then location</b> pairs by the Join field first, then pairs
+the records left over (and those with an empty ID) by location.</li>
+<li>Three columns come first: <b>_match</b> (how the pair was made, for
+example <i>Location, 0.4 m apart</i>), <b>_old_fid</b> and
+<b>_new_fid</b>. A row is flagged in <b>_match</b> when the pairing may need
+a look: <b>Split</b> (one OLD became several NEW; the other pieces are
+Added), <b>Merged</b> (several OLD became one NEW; the others are Deleted)
+or <b>Ambiguous</b> (a tie; the lower feature ID was paired). The Review row
+shows how many rows are flagged.</li>
+<li><b>Validate Data</b> runs the pairing and reports how many records
+pair, how many are left and how many are flagged.</li>
+<li>In a layer in degrees the distance is in degrees too: reproject the
+layers to a projected CRS for a distance in metres.</li>
+</ul>
 <h4>Reading the results</h4>
 <ul>
 <li>The <b>Results</b> row sorts every feature into four kinds, matched by
@@ -519,6 +574,27 @@ field to show only the records where it changed (the table scrolls to its
 column and the chip turns bold); <b>All</b> shows every change again.</li>
 </ul>
 <h4>On the map</h4>
+<p>The <b>Map</b> row connects the table and the map. Nothing is added to the
+project and your layers are not edited.</p>
+<ul>
+<li><b>Link selection</b> (on by default): selecting rows selects their
+features in the OLD and NEW layers, without moving the map. Selecting
+features on the map, in either layer, selects their rows, and the other
+layer selects the features of those rows. A row hidden by the filters stays
+hidden; the status line says how many selected features have no row
+showing. Turn it off to keep the selections apart.</li>
+<li><b>Highlight</b> (on by default): the current row's OLD feature is
+outlined in blue and its NEW feature filled in green, with QGIS's own
+temporary highlight. It moves with the current row and goes when the window
+closes or Compare runs again.</li>
+<li><b>Auto pan</b> pans the map to the current row's features when they
+are out of view; <b>Auto zoom</b> zooms to them. One or neither, as in
+QGIS's form view.</li>
+<li><b>Previous change</b> and <b>Next change</b> move to the previous or
+next Added, Deleted or Modified row shown, in the table's order. With Auto
+pan or Auto zoom on, the map follows.</li>
+</ul>
+<p>The switches are remembered for the next time.</p>
 <p><b>Zoom to selection</b> (also in the right-click menu) selects the
 features of the selected rows in the OLD and NEW layers, zooms to them and
 flashes them. With <b>Compare geometry</b> ticked, <b>Show on map</b> adds the

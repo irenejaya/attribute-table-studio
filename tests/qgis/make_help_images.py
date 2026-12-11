@@ -823,10 +823,13 @@ def compare_pictures(plugin):
     cp.new_table_combo.setLayer(new)
     cp.join_field_combo.setCurrentIndex(cp.join_field_combo.findText("PARCEL_ID"))
     cp.geom_compare_cb.setChecked(True)
+    # the setup picture shows ID then location, so the Distance box is in it
+    cp.match_combo.setCurrentIndex(cp.match_combo.findData("id_location"))
     cp.validate_data()
     H.settle(0.6)
     tabs = {t.key: t for t in PAGES["compare"]}
     render(tabs["compare_setup"], cp, compare_special)
+    cp.match_combo.setCurrentIndex(cp.match_combo.findData("id"))
     cp.compare_tables()
     H.settle(1.2)
     cp.filter_buttons["Unchanged"].setChecked(False)
@@ -853,6 +856,10 @@ def compare_pictures(plugin):
     first_modified_on_top(cp)
     H.settle(0.5)
     render(tabs["compare_review"], cp, compare_special)
+    tbl.clearSelection()
+    cp.next_change_btn.click()           # the next change: current and selected
+    H.settle(0.4)
+    render(tabs["compare_map"], cp, compare_special)
     plugin.compare_host.close()
 
 

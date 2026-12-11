@@ -16,13 +16,19 @@ Properties › Joins does, from one window.
   out) are shown before the join is made.  The name prefix is QGIS's default
   (the join layer's name and _) unless *Custom field name prefix* is ticked,
   as in QGIS's own Add Vector Join window.
-- The joins already on the layer are listed, each with Remove.
+- The join layer box searches the layers and their Layers panel groups;
+  the button beside it uses the layer selected in the Layers panel.
+- The joins already on the layer are listed, each with Remove.  As in
+  Layer Properties › Joins, nothing changes until OK: OK removes the joins
+  marked (each can be kept again with Undo) and adds the new join, if a
+  join layer is chosen; Cancel leaves the layer as it was.
 """
 
 import os
 import time
 
 from qgis.PyQt.QtCore import QMimeData, QSize, Qt, QTimer, QUrl, QUrlQuery
+from qgis.PyQt.QtGui import QFont
 from qgis.PyQt.QtWidgets import (
     QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMenu, QVBoxLayout, QWidget,
@@ -116,6 +122,7 @@ class JoinTableDialog(_Dialog):
         self.runner = JobRunner(self)
         self.counts = None               # the last match count (core/joins)
         self._pending = []               # layers from files, not in the project
+        self._removing = []              # join layer ids to remove with OK
         self._count_timer = QTimer(self)
         self._count_timer.setSingleShot(True)
         self._count_timer.setInterval(200)
@@ -131,12 +138,16 @@ class JoinTableDialog(_Dialog):
         pick = QHBoxLayout()
         pick.setSpacing(m.gap)
         pick.addWidget(W.label("Join layer", "title"))
-        self.layer_combo = W.LayerCombo(m)
+        self.layer_combo = W.SearchLayerCombo(m, t)
         self.layer_combo.setFilters(VECTOR_LAYER_FILTER)
         self.layer_combo.setExceptedLayerList([self.layer])
         self.layer_combo.setAllowEmptyLayer(True, "Choose a layer or table")
         self.layer_combo.setLayer(None)
         pick.addWidget(self.layer_combo, 1)
+        # the layer selected in the Layers panel, as the Explorer's Layer box
+        self.active_btn = W.square_button(m, icons.native(icons.REFRESH),
+                                          "Use active layer")
+        pick.addWidget(self.active_btn)
         self.lay.addLayout(pick)
         self.drop_problem = QLabel("")
         self.drop_problem.setObjectName("gtsJoinProblem")
@@ -232,16 +243,16 @@ class JoinTableDialog(_Dialog):
         # ---- buttons ----
         buttons = QHBoxLayout()
         buttons.addStretch(1)
-        self.cancel_btn = W.button(m, "Cancel")
-        self.join_btn = W.button(m, "OK", None, "Add the join to the layer")
+        self.cancel_btn = W.button(m, "Cancel", None, "Close without changing the layer")
+        self.ok_btn = W.button(m, "OK")
         buttons.addWidget(self.cancel_btn)
-        buttons.addWidget(self.join_btn)
+        buttons.addWidget(self.ok_btn)
         self.lay.addLayout(buttons)
         # OK looks like Cancel: same style, same size (measured styled)
-        for btn in (self.cancel_btn, self.join_btn):
+        for btn in (self.cancel_btn, self.ok_btn):
             btn.ensurePolished()
-        width = max(self.cancel_btn.sizeHint().width(), self.join_btn.sizeHint().width())
-        for btn in (self.cancel_btn, self.join_btn):
+        width = max(self.cancel_btn.sizeHint().width(), self.ok_btn.sizeHint().width())
+        for btn in (self.cancel_btn, self.ok_btn):
             btn.setMinimumWidth(width)
 
         self.layer_combo.layerChanged.connect(self._on_join_layer)
@@ -254,7 +265,11 @@ class JoinTableDialog(_Dialog):
         self.prefix_edit.textEdited.connect(lambda *_: self._update_names())
         self.prefix_group.toggled.connect(self._on_custom_prefix)
         self.cancel_btn.clicked.connect(self.reject)
-        self.join_btn.clicked.connect(self.add_join)
+        self.ok_btn.clicked.connect(lambda: self.apply())
+        self.active_btn.clicked.connect(self.use_active_layer)
+        self._iface = getattr(panel, "iface", None)
+        if self._iface is not None:
+            self._iface.currentLayerChanged.connect(self._update_active_btn)
 
         self._fill_joins()
         self._on_join_layer(None)
@@ -271,7 +286,7 @@ class JoinTableDialog(_Dialog):
         self.join_combo.set_fields(layer.fields() if layer else QgsFields(),
                                    keep=False)
         if layer is not None:
-            target, join = J.default_match(self.layer.fields(), layer.fields())
+            target, join = J.default_match(self._staying_fields(), layer.fields())
             if target:
                 self.target_combo.set_current_name(target)
             if join:
@@ -280,6 +295,32 @@ class JoinTableDialog(_Dialog):
                 self.prefix_edit.setText(J.default_prefix(layer.name()))
         self._fill_fields()
         self._on_match_fields()
+        self._update_active_btn()
+
+    def use_active_layer(self):
+        """The button beside Join layer: the layer selected in the Layers
+        panel, as if picked in the box."""
+        layer = self._iface.activeLayer() if self._iface is not None else None
+        if isinstance(layer, QgsVectorLayer) and layer.id() != self.layer.id():
+            self.layer_combo.setLayer(layer)
+
+    def _update_active_btn(self, *_args):
+        """Greyed out, saying why, when there is nothing to use."""
+        layer = self._iface.activeLayer() if self._iface is not None else None
+        if layer is None:
+            why = "Select a layer in the Layers panel first"
+        elif not isinstance(layer, QgsVectorLayer):
+            why = f"'{layer.name()}' is not a vector layer or table"
+        elif layer.id() == self.layer.id():
+            why = f"'{layer.name()}' is this layer: a layer cannot be joined to itself"
+        elif layer is self.join_layer():
+            why = f"'{layer.name()}' is already the join layer"
+        else:
+            why = None
+        self.active_btn.setEnabled(why is None)
+        self.active_btn.setToolTip(
+            "Use active layer\n" + (why or f"Join '{layer.name()}', the layer "
+                                     "selected in the Layers panel"))
 
     def set_join_layer(self, layer):
         """Use *layer* (a project layer, or one opened from a file)."""
@@ -496,8 +537,22 @@ class JoinTableDialog(_Dialog):
         layer = self.join_layer()
         return J.default_prefix(layer.name()) if layer is not None else ""
 
+    def _staying_fields(self):
+        """The layer's fields once the joins marked for removal are gone:
+        a new join is matched and checked against these."""
+        fields = self.layer.fields()
+        if not self._removing:
+            return fields
+        buffer = self.layer.joinBuffer()
+        out = QgsFields()
+        for i in range(fields.count()):
+            info = buffer.joinForFieldIndex(i, fields)[0]
+            if info is None or info.joinLayerId() not in self._removing:
+                out.append(fields.at(i))
+        return out
+
     def _update_names(self):
-        clash = J.clashes(self.layer.fields(), self.chosen_fields(), self.prefix())
+        clash = J.clashes(self._staying_fields(), self.chosen_fields(), self.prefix())
         if clash:
             self.clash_label.setText(
                 f"Already in this layer, so QGIS leaves {'it' if len(clash) == 1 else 'them'} "
@@ -507,11 +562,15 @@ class JoinTableDialog(_Dialog):
         self._update_join_btn()
 
     def _update_join_btn(self):
+        """OK applies what the window holds: the joins marked for removal
+        and the new join.  With a join layer chosen, the join must be
+        complete (the tooltip says what is missing)."""
         layer = self.join_layer()
         chosen = self.chosen_fields()
-        clash = set(J.clashes(self.layer.fields(), chosen, self.prefix()))
+        clash = set(J.clashes(self._staying_fields(), chosen, self.prefix()))
+        removing = len(self._removing)
         if layer is None:
-            why = "Choose the layer or table to join first"
+            why = ""
         elif not self.target_combo.current_name() or not self.join_combo.current_name():
             why = "Choose the fields to match"
         elif not chosen:
@@ -520,16 +579,60 @@ class JoinTableDialog(_Dialog):
             why = "Every field to add already exists in this layer: change the prefix"
         else:
             why = ""
-        self.join_btn.setEnabled(not why)
-        self.join_btn.setToolTip(why or "Add the join to the layer")
+        if why and removing:
+            why += ("\n(or set Join layer to No layer to only remove the "
+                    f"join{'s' if removing > 1 else ''} marked)")
+        if why:
+            tip = why
+        elif layer is not None:
+            tip = "Add the join" + (" and remove the joins marked" if removing else "")
+        elif removing:
+            tip = f"Remove the join{'s' if removing > 1 else ''} marked and close"
+        else:
+            tip = "Close (nothing to change)"
+        self.ok_btn.setEnabled(not why)
+        self.ok_btn.setToolTip(tip)
 
     # ------------------------------------------------------------------
     # adding and removing joins
     # ------------------------------------------------------------------
-    def add_join(self):
-        layer = self.join_layer()
-        if layer is None or not self.join_btn.isEnabled():
+    def apply(self):
+        """OK: remove the joins marked, then add the new join (when a join
+        layer is chosen), then close.  False (the window stays) when OK is
+        greyed out or QGIS refuses the new join."""
+        if not self.ok_btn.isEnabled():
             return False
+        removed = []
+        for lid in self._removing:
+            info = next((j for j in self.layer.vectorJoins()
+                         if j.joinLayerId() == lid), None)
+            name = self._join_text(info)[0] if info is not None else lid
+            if self.layer.removeJoin(lid):
+                removed.append(name)
+        self._removing = []
+        notes = [f"Removed the join to {', '.join(removed)}"] if removed else []
+        layer = self.join_layer()
+        if layer is not None:
+            joined = self._add_join(layer)
+            if joined is None:           # refused: the window stays, as it is now
+                if removed:
+                    self.layer.triggerRepaint()
+                    self._tell(notes[0])
+                self._fill_joins()
+                self.target_combo.set_fields(self.layer.fields())
+                self._update_names()
+                return False
+            notes.insert(0, joined)
+        if removed or layer is not None:
+            self.layer.triggerRepaint()
+        if notes:
+            self._tell(" · ".join(notes))
+        self.accept()
+        return True
+
+    def _add_join(self, layer):
+        """Add the join to *layer*; its status text, or None when QGIS
+        refuses it."""
         if layer in self._pending:
             QgsProject.instance().addMapLayer(layer)
             self._pending.remove(layer)
@@ -548,16 +651,13 @@ class JoinTableDialog(_Dialog):
         if not self.layer.addJoin(info):
             self._problem(f"QGIS could not join {layer.name()} to this layer "
                           f"(a layer cannot be joined in a circle)")
-            return False
-        self.layer.triggerRepaint()
+            return None
         added = [f.name() for f in self.layer.fields() if f.name() not in before]
         match = ""
         if self.counts:
             head, _detail, _level = J.summary(self.counts)
             match = f" — {head}"
-        self._tell(f"Joined {layer.name()}: {len(added):,} field(s) added{match}")
-        self.accept()
-        return True
+        return f"Joined {layer.name()}: {len(added):,} field(s) added{match}"
 
     def _tell(self, text):
         # kept in the status bar through the refresh the new fields cause
@@ -592,29 +692,58 @@ class JoinTableDialog(_Dialog):
                                                                  self.metrics.icon)))
             rl.addWidget(mark)
             name, detail = self._join_text(info)
-            rl.addWidget(W.label(name, "title"))
-            text = W.ElideLabel(detail)
+            lid = info.joinLayerId()
+            marked = lid in self._removing
+            title = W.label(name, "dim" if marked else "title")
+            rl.addWidget(title)
+            text = W.ElideLabel("Removed when you press OK" if marked else detail)
             text.setObjectName("gtsDim")
             rl.addWidget(text, 1)
-            remove = W.square_button(self.metrics, icons.native(icons.DELETE),
-                                     f"Remove the join to {name}")
-            remove.clicked.connect(lambda _c=False, lid=info.joinLayerId(), n=name:
-                                   self.remove_join(lid, n))
-            rl.addWidget(remove)
+            if marked:
+                font = QFont(title.font())
+                font.setStrikeOut(True)
+                title.setFont(font)
+                mark.setEnabled(False)
+                keep = W.flat_link(self.metrics, "Undo", f"Keep the join to {name}")
+                keep.clicked.connect(lambda _c=False, j=lid: self.keep_join(j))
+                rl.addWidget(keep)
+            else:
+                remove = W.square_button(self.metrics, icons.native(icons.DELETE),
+                                         f"Remove the join to {name} "
+                                         "(when you press OK)")
+                remove.clicked.connect(lambda _c=False, j=lid, n=name:
+                                       self.remove_join(j, n))
+                rl.addWidget(remove)
             self.joins_layout.addWidget(row)
 
     def remove_join(self, join_layer_id, name=""):
-        if self.layer.removeJoin(join_layer_id):
-            self.layer.triggerRepaint()
-            self._tell(f"Removed the join to {name}")
+        """Mark a join for removal: it goes when OK is pressed."""
+        if join_layer_id not in self._removing:
+            self._removing.append(join_layer_id)
+        self._joins_changed()
+
+    def keep_join(self, join_layer_id):
+        """Undo a removal mark."""
+        if join_layer_id in self._removing:
+            self._removing.remove(join_layer_id)
+        self._joins_changed()
+
+    def _joins_changed(self):
         self._fill_joins()
-        self.target_combo.set_fields(self.layer.fields())
-        self._update_names()
+        self.target_combo.set_fields(self._staying_fields())
+        self._on_match_fields()          # the match field may have gone
 
     # ------------------------------------------------------------------
     def done(self, result):
         self.runner.new_generation()
         self._count_timer.stop()
+        self.layer_combo.popup.hide()
+        if self._iface is not None:
+            try:
+                self._iface.currentLayerChanged.disconnect(self._update_active_btn)
+            except (TypeError, RuntimeError):
+                pass
+            self._iface = None
         self.layer_combo.setAdditionalLayers([])
         self._pending = []               # files not joined stay out of the project
         super().done(result)

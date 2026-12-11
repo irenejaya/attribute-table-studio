@@ -24,6 +24,12 @@ DEFAULTS = {
     "explorer/keepMemoryMB": 0,
     "pivot/cellLimit": 100000,
     "pivot/decimals": 2,
+    # Compare's Map row (as QGIS's form view keeps its highlight and auto
+    # pan / zoom buttons): rows and map features select each other, the
+    # current row's pair is highlighted, the map follows it ("pan", "zoom")
+    "compare/linkSelection": True,
+    "compare/highlightRow": True,
+    "compare/followMap": "none",
 }
 
 

@@ -360,9 +360,10 @@ class FindBar(QFrame):
         fids = list(self.model.fids)
         fields = [QgsField(f) for f in self.model.fields]
         source = QgsVectorLayerFeatureSource(layer)
+        shown = dict(self.model.shown)
 
         def work(job):
-            return FIND.search(source, fids, fields, cols, matcher, job)
+            return FIND.search(source, fids, fields, cols, matcher, job, shown=shown)
         if len(fids) * max(len(cols), 1) > BUSY_CELLS:
             self._show_count("Searching…")
         self._runner.start(f"Attribute Explorer: find in {layer.name()}", work,
@@ -526,8 +527,12 @@ class FindBar(QFrame):
         self.replace_box.edit.setFocus()
 
     def _replaceable(self, col):
+        """A text field being edited; not one that shows names for its stored
+        values (a Value Map ...): Find matches the names, Replace would
+        change the stored text."""
         m = self.model
-        return m.editing and col in m.editable_cols and m.kinds[col] == F.TEXT
+        return m.editing and col in m.editable_cols and m.kinds[col] == F.TEXT \
+            and col not in m.shown
 
     def replace_one(self):
         """Replace the framed match and go to the next one (on a cell that
@@ -544,7 +549,9 @@ class FindBar(QFrame):
         if not self._replaceable(col):
             self.panel.status.set_status(
                 f"{self.model.fields[col].name()}: Replace changes text fields "
-                "you can edit only", "warning")
+                "you can edit only, not fields that show names (a Value Map, Value "
+                "Relation or Relation Reference)",
+                "warning")
             self.next()
             return
         old = self.model.raw_value(row, col)

@@ -6,6 +6,7 @@ each record is a column, with its number and tick box at the top, so
 several records can be read side by side, as in Form View but together.
 
 Status: **round 1 built** (version 1.5); see *Round 1 built* at the end.
+Rounds 2 and 3 (buttons as QGIS's, coded values) follow it.
 
 ## Decisions
 
@@ -191,3 +192,93 @@ Delete first. Found by clicking each button the way a person does
   now reads the code for any such connection.
 - The QGIS parity changes and the deliberate differences are in
   [QGIS_PARITY.md](QGIS_PARITY.md).
+
+## Round 3: coded values show the widget's value
+
+Asked: "build it", on the condition that it does not slow big layers.
+
+In *Layer Properties › Attributes Form* a field can store one value and
+show another. QGIS's attribute table shows the widget's value; the
+Explorer showed the stored one:
+
+| Widget | Stored | Shown |
+| --- | --- | --- |
+| Value Map | R | Residential |
+| Value Relation | 17 | the Value field of the other table's row with Key 17 |
+| Relation Reference | a parent's ID | the parent's display name |
+| Date/Time with a display format | 2026-03-01 | 01/03/2026 |
+
+**How it stays fast.** Reading, counting, filtering and sorting work on the
+stored values, as before. Each field with one of these widgets gets a
+lookup table (`core/labels.py`), made once when the layer is chosen and
+again when its fields or Attributes Form change:
+
+- Value Map: from the widget's own list, nothing read.
+- Value Relation and Relation Reference: the other table is read once. One
+  with more than 100,000 records is not read; the field then shows its
+  stored values, and its column name's tooltip says why.
+- Date/Time: no table, only the display format, and only when one is set
+  (the default format is what the Explorer shows already).
+
+A name is looked up only where a value is shown: the rows on screen (the
+stored value in the cell's tooltip), the statistics cards and their hover
+text, the full statistics' tables, the filter's value list and summary,
+Find, and Visualize Statistics.
+
+A stored value without a name shows as QGIS shows it: `(X)` for Value Map
+and Value Relation, the stored value for Relation Reference. Each shown
+value was checked against QGIS's own field formatters on QGIS 4.4 and 3.44.
+
+**Sorting** follows QGIS's attribute table: by the shown name for Value
+Map, Value Relation and Relation Reference, by the date itself for
+Date/Time. The read still sorts the stored values; the blocks of equal
+values are then put in the order of their names, without a second sort.
+
+**Typed filters.** On a text field with names, contains, equals, starts
+with and their "not" twins match the names: the filter becomes "is one of"
+the stored values whose name matches (a stored value without a name is
+matched as it shows). The map filter gets the same filter. Number fields
+with names keep the number operators, on the stored codes; their value
+list shows the names.
+
+**Statistics cards.** A number field with names is a list of categories,
+so its card lists the top names, as a text field's does, instead of a
+histogram of codes, and has no Sum or Mean. The counts come from the
+sorted values the card already uses.
+
+**Copy.** Copy Cell Value copies the name, as QGIS's Copy Cell Content
+does; the new Copy Raw Value (on cells that show a name) copies the stored
+value. Copy of rows, the exports and the Field Calculator use the stored
+values, as QGIS does.
+
+**Left as they are.** Replace skips fields that show names (Find
+matches the names; the field holds the codes). Multi-choice
+Value Relation fields (`{1,3}`) show their names, `{Low density, Mixed
+use}`, but filter and sort on the stored text. The Pivot Table, Data Plot
+and Geometry and Table Compare still show the stored values.
+
+**Tests.** `tests/qgis/test_coded_qgis.py` (5 tests, QGIS 4.4 and 3.44):
+the cells, tooltips, cards, value list, full statistics, typed filters,
+Find, Replace, Copy and Visualize Statistics of Value Map fields; the
+sort on the quick read and on the kept columns; number codes; Value
+Relation (ordered by value, a filter expression, multiple choices),
+Relation Reference and Date/Time against QGIS; the 100,000 record limit;
+a widget removed while the Explorer is open.
+
+**Measured** on 10,000,000 made-up records (QGIS 4.4), the same layer
+without and with Value Maps on a text field (8 names) and a number field
+(51 names), one run each:
+
+| | Stored values | With Value Maps |
+| --- | --- | --- |
+| Open, statistics of every column | 55.8 s | 55.2 s |
+| Sort by the text field, up / down | 1.5 / 1.2 s | 1.4 / 1.3 s |
+| Sort by the number field, up / down | 2.0 / 2.2 s | 2.3 / 2.2 s |
+| Sort removed | 8.9 s | 10.0 s |
+| Filter: text field contains "res" (4,512,266 records) | 10.9 s | 8.1 s |
+| Filter cleared | 12.0 s | 12.1 s |
+| Longest pause of QGIS | 98 ms | 94 ms |
+
+The differences are within what two runs of the same thing differ by; the
+contains filter is quicker with names because it becomes "is one of" the
+matching codes.

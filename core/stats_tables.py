@@ -41,8 +41,15 @@ def _share(n, base):
     return n / base if base else None
 
 
-def summary(p, kind):
-    """[(statistic, value, share or None, shown text)] in popup order."""
+def _names(shown):
+    """*shown* (labels.Shown) gives names for stored values (not a date)."""
+    return shown is not None and shown.kind != "date"
+
+
+def summary(p, kind, shown=None):
+    """[(statistic, value, share or None, shown text)] in popup order.
+    *shown*: the field's widget shows names (no sum or mean of codes) or
+    dates in its display format."""
     rows = []
 
     def add(label, value, shown, share=None):
@@ -52,7 +59,10 @@ def summary(p, kind):
     for label, n in (("Non-NULL", p.non_null), ("Missing (NULL)", p.missing),
                      ("Distinct (non-NULL)", p.distinct)):
         add(label, n, f"{n:,}  ({fmt_pct(n, p.count)})", _share(n, p.count))
-    if kind in F.NUMERIC:
+    if kind in F.NUMERIC and _names(shown):
+        if p.invalid:
+            add("Invalid (NaN / infinite)", p.invalid, f"{p.invalid:,}")
+    elif kind in F.NUMERIC:
         add("Valid numbers", p.valid, f"{p.valid:,}")
         if p.valid:
             for label, value in (("Sum", p.total), ("Mean", p.mean), ("Median", p.median),
@@ -63,8 +73,10 @@ def summary(p, kind):
             add("Invalid (NaN / infinite)", p.invalid, f"{p.invalid:,}")
     elif kind in F.TEMPORAL:
         if p.valid:
-            add("Earliest", p.earliest, fmt_value(p.earliest, kind))
-            add("Latest", p.latest, fmt_value(p.latest, kind))
+            for label, value in (("Earliest", p.earliest), ("Latest", p.latest)):
+                text = shown.text(value) if shown is not None and value is not None \
+                    else fmt_value(value, kind)
+                add(label, value, text)
         if p.invalid:
             add("Invalid", p.invalid, f"{p.invalid:,}")
     elif kind == F.BOOL:
@@ -81,17 +93,22 @@ class Distribution:
     """*header* for copies and exports, *shown_header* for the popup;
     *rows* raw (label, count, share), *shown* the popup text."""
 
-    def __init__(self, header, shown_header, rows, shown, note=""):
+    def __init__(self, header, shown_header, rows, shown, note="", keys=None, bins=False):
         self.header = header
         self.shown_header = shown_header
         self.rows = rows
         self.shown = shown
         self.note = note
+        self.keys = keys if keys is not None else [r[0] for r in rows]  # stored values
+        self.bins = bins
 
 
-def distribution(p, kind):
-    """The popup's distribution table, or None when it shows none."""
-    if kind in F.NUMERIC or kind in F.TEMPORAL:
+def distribution(p, kind, shown=None):
+    """The popup's distribution table, or None when it shows none.  *shown*:
+    the field's widget shows names, which the table lists (with the counts
+    of the stored values)."""
+    names = _names(shown) and bool(p.frequencies)
+    if (kind in F.NUMERIC or kind in F.TEMPORAL) and not names:
         if not p.bins or len(p.bins) < 2:
             return None
         fmt = (lambda v: F.key_to_text(v, kind)) if kind in F.TEMPORAL \
@@ -102,20 +119,25 @@ def distribution(p, kind):
             rows.append((label, count, _share(count, p.valid)))
             shown.append((label, f"{count:,}", fmt_pct(count, p.valid)))
         return Distribution(["Bin", "Records", "Share"], ["Bin", "Records", "Share"],
-                            rows, shown)
+                            rows, shown, bins=True)
     if kind == F.BOOL or not p.frequencies:
         return None
-    rows, shown = [], []
-    for text, count in p.frequencies:
+    named = shown if names else None
+    rows, shown, keys = [], [], []
+    for value, count in p.frequencies:
+        text = value
+        if named is not None and value != "":
+            text = named.text(value)            # the name (the stored value: keys)
         label = text if text != "" else "(empty string)"
         if text and not text.strip():
             label = f"(whitespace ×{len(text)})"
         rows.append((text, count, _share(count, p.non_null)))
         shown.append((label, f"{count:,}", fmt_pct(count, p.non_null)))
+        keys.append(value)
     note = (f"The {len(p.frequencies):,} most common of {p.distinct:,} distinct values"
             if p.frequencies_truncated else "")
     return Distribution(["Value", "Records", "Share of non-NULL"],
-                        ["Value", "Records", "% of non-NULL"], rows, shown, note)
+                        ["Value", "Records", "% of non-NULL"], rows, shown, note, keys)
 
 
 # ----------------------------------------------------------------------------

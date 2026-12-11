@@ -46,6 +46,7 @@ from qgis.gui import QgsGui
 
 from ..core import compact as CP
 from ..core import fields as F
+from ..core import labels as LB
 from ..core.compat import MSG_WARNING, NO_GEOMETRY, enum_int
 from ..core.gdal_guard import quiet_gdal, shielded
 
@@ -88,6 +89,8 @@ class FeatureTableModel(QAbstractTableModel):
         self.layer = None
         self.fields = []
         self.kinds = []
+        self.shown = {}                     # column -> labels.Shown (coded values)
+        self.shown_notes = {}               # column -> why its names are not shown
         self.fids = CP.ids()                # compact: 8 bytes a record
         self._index = None                  # fid -> row, built when needed
         self.selected = set()
@@ -118,10 +121,13 @@ class FeatureTableModel(QAbstractTableModel):
         flds = layer.fields() if layer is not None else None
         self.fields = [flds.at(i) for i in range(flds.count())] if flds else []
         self.kinds = [F.field_kind(f) for f in self.fields]
+        self.shown, self.shown_notes = LB.shown_fields(layer)
         t = self.theme
         self._colours = {}
         for col, kind in enumerate(self.kinds):
-            if kind in F.NUMERIC:
+            if self.shows_names(col):
+                c = t.data_text                 # names, not numbers
+            elif kind in F.NUMERIC:
                 c = t.data_number
             elif kind in F.TEMPORAL:
                 c = t.data_temporal
@@ -239,7 +245,20 @@ class FeatureTableModel(QAbstractTableModel):
         value = self.raw_value(row, col)
         if F.is_null(value):
             return self._null_text
+        shown = self.shown.get(col)
+        if shown is not None:
+            return shown.text(value)
         return F.cell_text(self.fields[col], value)
+
+    def shows_names(self, col):
+        """The column shows names for its stored values (a Value Map ...)."""
+        shown = self.shown.get(col)
+        return shown is not None and shown.kind != LB.DATE
+
+    def name_of(self, col):
+        """value -> shown name for sorting by name, or None."""
+        shown = self.shown.get(col)
+        return shown.text if shown is not None and shown.by_name else None
 
     def _load_around(self, row):
         if self.layer is None:
@@ -412,7 +431,16 @@ class FeatureTableModel(QAbstractTableModel):
         if role == Qt.ItemDataRole.EditRole:
             return self.raw_value(row, col)
         if role == Qt.ItemDataRole.TextAlignmentRole:
-            return _ALIGN_RIGHT if self.kinds[col] in F.NUMERIC else _ALIGN_LEFT
+            return _ALIGN_RIGHT if self.kinds[col] in F.NUMERIC \
+                and not self.shows_names(col) else _ALIGN_LEFT
+        if role == Qt.ItemDataRole.ToolTipRole:
+            if col not in self.shown or self.attributes(row) is None:
+                return None
+            value = self.raw_value(row, col)
+            if F.is_null(value):
+                return None
+            return (f"{self.shown[col].text(value)}\nStored value: "
+                    f"{F.cell_text(self.fields[col], value)}")
         if role == Qt.ItemDataRole.ForegroundRole:
             style = self.cell_style(row, col)
             if style is not None and style.validTextColor():
@@ -453,6 +481,10 @@ class FeatureTableModel(QAbstractTableModel):
                 tip = f"<b>{fld.name()}</b><br>{kind}"
                 if fld.alias():
                     tip += f"<br><i>Alias: {fld.alias()}</i>"
+                if section in self.shown:
+                    tip += f"<br>{self.shown[section].describe()}"
+                elif section in self.shown_notes:
+                    tip += f"<br>{self.shown_notes[section]}"
                 return tip + "<br><br>Click to select · double-click to sort · drag to move"
             if role == Qt.ItemDataRole.TextAlignmentRole:
                 return _ALIGN_LEFT

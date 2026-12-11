@@ -276,15 +276,17 @@ class ColumnFilter:
         return bool(str(self.value).strip()) if self.kind != F.TEXT \
             else self.value != ""
 
-    def describe(self):
-        """Short human text, e.g. 'AREA_M2 > 500'."""
+    def describe(self, name=None):
+        """Short human text, e.g. 'AREA_M2 > 500'; *name* (value -> text)
+        names the values of "is one of" (a Value Map's descriptions)."""
         label = operator_label(self.kind, self.op)
         if self.kind in F.NUMERIC and self.op in COMPARISON_OPS:
             label = OP_SYMBOLS[self.op]          # 'AREA_M2 > 500'
         if self.op in NO_VALUE_OPS:
             return f"{self.field} {label}"
         if self.op in LIST_OPS:
-            shown = ", ".join(F.display_value(v) for v in self.values[:3])
+            shown = ", ".join(name(v) if name is not None and v is not None
+                              else F.display_value(v) for v in self.values[:3])
             more = f" +{len(self.values) - 3}" if len(self.values) > 3 else ""
             return f"{self.field} {label} ({shown}{more})"
         if self.op == "between":

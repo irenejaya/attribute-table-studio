@@ -50,7 +50,7 @@ Explorer, *☰ › Help*). It has a tab for each part of the tool — Attribute
 Explorer: Overview, Statistics & filters, Selection, Editing, Quick update &
 Find; Visualize Statistics: Chart, Settings; Pivot Table: Overview, Build your
 table, Result, Chart; Data Plot: Overview, Edit plot and one tab per plot
-type; Compare: Setup, Results, Review. Each tab shows a picture of that part with red numbered badges and, beside it, what every number does.
+type; Compare: Setup, Results, Review, Map. Each tab shows a picture of that part with red numbered badges and, beside it, what every number does.
 Drag the divider (or make the window bigger) to enlarge the picture. The last
 tab, **More details**, keeps the full written help.
 
@@ -83,6 +83,19 @@ by the records shown in the table when that is different: **9,434 (484)**.
   Columns combine with AND, values within a column with OR. Invalid input is
   outlined red and the last valid result stays. The ✕ in a filter box clears
   it (also for *is one of*); the value list sorts by value or by records.
+- **Coded values** show as QGIS's attribute table shows them: a field with a
+  *Value Map*, *Value Relation* or *Relation Reference* widget (*Layer
+  Properties › Attributes Form*) shows its names, not the stored codes
+  (*Residential*, not *R*; a code without a name shows in brackets, *(X)*),
+  and a *Date/Time* widget's display format is used. Hover a cell for its
+  stored value; *Copy Raw Value* (right-click a cell) copies it. The
+  statistics cards, the value list, Find, Visualize Statistics and sorting
+  follow the names; typed text filters (contains, equals, starts with and
+  their "not" twins) match them. Number filters still compare the stored
+  codes; Copy of rows, exports and the Field Calculator use the stored
+  values. Reading and counting work on the stored values, so big layers
+  are as fast as before. A Value Relation or Relation Reference whose other
+  table has more than 100,000 records shows the stored values.
 - **Scope rules**: profiles describe exactly the filtered records (not just
   the visible screen). NULL is missing; zero and empty text are values.
   Sorting and hiding columns never change the population.
@@ -134,7 +147,7 @@ by the records shown in the table when that is different: **9,434 (484)**.
   **Unfreeze Column** lets it scroll again as the first scrolling column;
   **Unfreeze All Columns** frees them all. Only the view changes, never the
   layer's field order, and frozen columns are kept with the column layout.
-- **Rename Field…** (right-click a column name) renames the field in the
+- **Rename Field** (right-click a column name) renames the field in the
   layer, as QGIS's Fields tab does: it starts editing when needed, checks the
   new name as you type (empty, already used, too long for a shapefile's 10
   characters) and is one undo step, written by *Save edits*. The column keeps
@@ -151,7 +164,9 @@ by the records shown in the table when that is different: **9,434 (484)**.
   expression* refine it. Matches are tinted and counted, *Enter* / *Shift+Enter*
   (or F3) move between them and *Escape* closes the bar. While editing,
   *Replace* changes the framed match and *Replace All* every match in the
-  records shown, as one undo step, in editable text fields only.
+  records shown, as one undo step, in editable text fields only (not a
+  field that shows names: Find matches the names, the field holds the
+  codes).
 
   ![Find and Replace](docs/screenshots/dark_find_replace.png)
 - *Ctrl+Home* / *Ctrl+End* jump to the first / last record, *Page Up* /
@@ -282,14 +297,21 @@ attribute table and every other QGIS tool.
 - **Join table** (beside *New field*, no editing needed) adds a QGIS layer
   join, as *Layer Properties › Joins* does. Choose the *Join layer* in the
   box (or drop a CSV, Excel, GeoPackage or shapefile on the window from your
-  file manager); under *Field match* the two fields are proposed and the
+  file manager). The box's list has a search box and shows the layers under
+  their Layers panel groups; a search matches a layer's name or a group's,
+  and each match shows its groups (*Planning › Zoning*), so two layers with
+  the same name can be told apart. The button beside the box uses the layer
+  selected in the Layers panel. Under *Field match* the two fields are proposed and the
   window counts the records that will match before you join (values match as
   text, NULL never matches, a repeated join value gives the last matching
   row). Tick the fields to add (none at first; a filter box narrows the list,
   *All* / *None* tick the fields shown); the names get QGIS's default prefix unless
   *Custom field name prefix* is ticked, as in QGIS's own window. Names the
   layer already has are flagged, since QGIS leaves them out. *Joins on this
-  layer* lists the joins with Remove.
+  layer* lists the joins with Remove. As in *Layer Properties › Joins*,
+  nothing changes until **OK**: Remove marks a join (struck through, with
+  *Undo*), OK removes the marked joins and adds the new one, if a join layer
+  is chosen, and **Cancel** leaves the layer as it was.
 
   ![Join table](docs/screenshots/dark_join_table.png)
 - **Advanced Filter (Expression)** is edited in place, as in QGIS's attribute
@@ -464,10 +486,25 @@ with the Explorer's filtered records. Data Plot is separate from Visualize Stati
 ![Reviewing changed values](docs/screenshots/dark_review.png)
 
 A change-tracking tool: an OLD baseline and a NEW update of the same dataset
-are matched by a unique ID and every feature is reported as Added, Deleted,
-Modified or Unchanged. The comparison engine is unchanged from the standalone
-plugin v1.1 (the regression test checks that exports match it byte for byte).
+are matched by a unique ID, by location, or both, and every feature is reported
+as Added, Deleted, Modified or Unchanged. The comparison engine is unchanged
+from the standalone plugin v1.1 (the regression test checks that exports match
+it byte for byte).
 
+- **Match** pairs the records *By ID field* (as v1.1), *By location*, or
+  *By ID, then location* (the ID first, then location for the records left
+  over and those with an empty ID). By location, points pair with the nearest
+  point within the **Distance**; lines and polygons with the feature they
+  share the most with (overlap, or for lines the length within the distance),
+  else the nearest within the distance. The best pairs are taken first and
+  each record pairs once. Three columns come first: `_match` (how the pair
+  was made, for example *Location, 0.4 m apart*), `_old_fid` and `_new_fid`.
+  A row is flagged *Split* (one OLD became several NEW), *Merged* (several
+  OLD became one NEW) or *Ambiguous* (a tie; the lower feature ID is paired),
+  and the Review row counts the flagged rows. *Validate Data* runs the
+  pairing first and reports it. Both layers must have the same geometry type;
+  OLD is reprojected to the NEW layer's CRS, and the distance is in that
+  CRS's units.
 - A **changed value** shows OLD and NEW side by side, split by a divider.
   Right-click values to **accept** (keeps NEW, lime *Accepted*),
   **reject** (keeps OLD, lavender *Rejected*) or reset them, one cell or
@@ -491,6 +528,16 @@ plugin v1.1 (the regression test checks that exports match it byte for byte).
   rejected); a column that changed also gets `<name>_OLD` with the OLD value.
   Numbers and dates keep their types. The shape is NEW, or OLD for deleted
   features and rejected shape changes, in the NEW layer's CRS.
+- **The Map row** connects the table and the map; nothing is added to the
+  project. *Link selection* (on by default): selecting rows selects their
+  features in the OLD and NEW layers without moving the map, and selecting
+  features on the map selects their rows (a row hidden by the filters stays
+  hidden; the status line counts them). *Highlight* (on by default) outlines
+  the current row's OLD feature in blue and fills its NEW feature in green,
+  with QGIS's own temporary highlight. *Auto pan* and *Auto zoom* (one or
+  neither, as in QGIS's form view) move the map to the current row.
+  *Previous change* and *Next change* move to the previous or next row that
+  is not Unchanged, among the rows shown. The switches are remembered.
 - **Zoom to selection** (button or right-click) selects the rows' features in
   the OLD and NEW layers, zooms to them and flashes them.
 - The help button explains the tool; the broom button clears the validation
@@ -517,6 +564,7 @@ plugin.py              toolbar, menu, shortcuts, layer menu, window registry
 core/                  UI-free engines (pure Python where possible)
   fields.py            field kinds, NULL handling, formatting
   stats.py             column profiles
+  labels.py            coded values: the names a field's widget shows
   filters.py           column filters → QGIS expressions
   pivot.py             pivot engine; pivot_chart.py its chart's bars
   plots.py             Data Plot: compact reading, binning, aggregation, trends,
@@ -528,6 +576,7 @@ core/                  UI-free engines (pure Python where possible)
   jobs.py              QgsTask wrapper with stale-result protection
   export.py            CSV / Excel writers with scope records
   compare_export.py    Compare's GeoPackage of the features (one layer per kind)
+  compare_match.py     Compare's matching by location (points, lines, polygons)
 ui/
   theme.py             shared palette, metrics and style sheet
   widgets.py           uniform buttons, status strip, field dialogs
@@ -562,6 +611,9 @@ python tests/qgis/test_suite_qgis.py          # end-to-end: the tools together
 python tests/qgis/test_data_plot_qgis.py      # Data Plot: every type's numbers, selection, saving
 python tests/qgis/test_compare_regression.py  # Compare exports == v1.1
 python tests/qgis/test_editing_qgis.py        # Explorer editing, forms, scopes, menus
+python tests/qgis/test_coded_qgis.py          # coded values, checked against QGIS's formatters
+python tests/qgis/test_compare_match_qgis.py  # Compare matching by location, flags, exports
+python tests/qgis/test_compare_map_qgis.py    # Compare's Map row: selection both ways, highlight
 python tests/qgis/make_screenshots.py docs/screenshots dark   # README images (made-up data)
 python tests/qgis/make_screenshots.py docs/screenshots light
 python tests/qgis/make_help_images.py         # Help pictures in help/ (made-up data)

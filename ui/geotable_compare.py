@@ -23,8 +23,10 @@ import csv
 import math
 from collections import Counter
 
+from qgis.PyQt import sip
 from qgis.PyQt.QtCore import (
     Qt, QDate, QDateTime, QRect, QTimer, QSize, QStringListModel,
+    QItemSelection, QItemSelectionModel,
 )
 from qgis.PyQt.QtGui import QColor, QBrush, QFont, QFontMetrics, QPalette, QPen
 from qgis.PyQt.QtWidgets import (
@@ -40,11 +42,14 @@ from qgis.core import (
     QgsVectorLayer, QgsProject, QgsRectangle, QgsCoordinateTransform,
     QgsSymbol, QgsSingleSymbolRenderer, QgsFeatureRequest, QgsSpatialIndex,
     QgsVectorFileWriter, QgsCategorizedSymbolRenderer, QgsRendererCategory,
-    QgsMarkerSymbol, QgsFillSymbol,
+    QgsMarkerSymbol, QgsFillSymbol, QgsUnitTypes,
 )
+from qgis.gui import QgsHighlight
 
 from ..core import compare_export as CX
+from ..core import compare_match as CM
 from ..core import fields as FK
+from ..core import settings as ST
 from ..core.compat import SELECT_SET
 from . import icons
 from . import widgets as W
@@ -82,6 +87,19 @@ AUTO_SKIP_FIELDS = {
 COL_STATUS = 0
 COL_DECISION = 1
 COL_FIRST_FIELD = 2
+# How OLD and NEW records are paired (the Match box)
+MATCH_ID, MATCH_LOCATION, MATCH_ID_LOCATION = "id", "location", "id_location"
+# the columns a location match adds before the fields (never compared)
+MATCH_COLUMNS = ("_match", "_old_fid", "_new_fid")
+DEFAULT_MATCH_DISTANCE = 1.0
+# the Map row: what the map does when the current row changes (as QGIS's
+# form view: Auto pan, Auto zoom or neither)
+FOLLOW_NONE, FOLLOW_PAN, FOLLOW_ZOOM = "none", "pan", "zoom"
+HIGHLIGHT_FILL_ALPHA = 90        # the NEW feature's fill on the map (0-255)
+# the map keeps its own colours whatever the window's theme: the light
+# theme's OLD blue and NEW green, strong on a map and over QGIS's yellow
+# selection
+HIGHLIGHT_COLOURS = {"old": ("#1565C0", 3), "new": ("#2E7D32", 2)}   # colour, px
 MAX_SUGGESTIONS = 5000
 DEFAULT_GEOM_TOLERANCE = 0.001
 PLUGIN_NAME = "Geometry and Table Compare"
@@ -595,7 +613,7 @@ class GeoTableCompareDialog(QWidget):
         self.iface = iface
         self.theme = Theme()
         self.metrics = Metrics(self.font())
-        # badges / "Join field" / "Compare geometry" share one column width
+        # badges / "Match" / "Compare geometry" share one column width
         fm, bold = self.metrics.fm, self.metrics.bold_fm
         self.LABEL_COLUMN = max(
             150, bold.horizontalAdvance("NEW  Updated") + 30,
@@ -630,7 +648,23 @@ class GeoTableCompareDialog(QWidget):
         self._changed_counts = {}        # field -> records it changed in
         self._field_cols = {}            # field -> its column in the results
         self._changed_filter = None      # show only the changes of this field
+        self._match_info = {}            # row key -> (text, tooltip, flagged)
+        self._row_sort = None            # row key -> sort key (location match)
+        self._match_run = ""             # the last run's location match, as text
         self._has_results = False
+        # the Map row: the current row's pair on the map, selections both ways
+        self._highlights = []            # QgsHighlight items of the current row
+        self._sync_selection = False     # our own selectByIds or table selection
+        self._selection_layers = []      # (layer, slot): selections followed
+        self._map_live = False           # results on show: the Map row works
+        self._fid_keys = None            # {"old"/"new": {feature id: row key}}
+        self._key_rows = None            # {row key: table row} (sort clears it)
+        self._follow_timer = QTimer(self)    # a burst of row moves: once
+        self._follow_timer.setSingleShot(True)
+        self._follow_timer.setInterval(30)
+        self._push_timer = QTimer(self)      # a drag over rows: once
+        self._push_timer.setSingleShot(True)
+        self._push_timer.setInterval(60)
 
         self._build_ui()
         self._apply_style()
@@ -646,7 +680,18 @@ class GeoTableCompareDialog(QWidget):
         return PLUGIN_NAME
 
     def shutdown(self):
-        """Nothing runs in the background; layers added to the map stay."""
+        """Nothing runs in the background; layers added to the map stay.
+        The current row's highlight leaves the map and the layers'
+        selections are no longer followed."""
+        self._follow_timer.stop()
+        self._push_timer.stop()
+        self._clear_highlight()
+        self._unfollow_selections()
+        try:
+            QgsProject.instance().layersWillBeRemoved.disconnect(
+                self._on_layers_removed)
+        except (TypeError, RuntimeError):
+            pass
 
     # ====================================================================
     # UI CONSTRUCTION
@@ -662,6 +707,7 @@ class GeoTableCompareDialog(QWidget):
         root.addSpacing(2)
         root.addWidget(self._create_summary_bar())
         root.addWidget(self._create_review_bar())
+        root.addWidget(self._create_map_bar())
 
         self.results_stack = QStackedWidget()
         self.results_stack.addWidget(self._create_empty_state())
@@ -707,10 +753,36 @@ class GeoTableCompareDialog(QWidget):
         grid.addWidget(self.dock_btn, 0, 4,
                        Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignRight)
 
-        # ---- Join field + column selector ----
-        join_lbl = QLabel("Join field")
-        join_lbl.setFixedWidth(self.LABEL_COLUMN)
-        grid.addWidget(join_lbl, 2, 0)
+        # ---- Match (by ID field, by location) + column selector ----
+        match_lbl = QLabel("Match")
+        match_lbl.setFixedWidth(self.LABEL_COLUMN)
+        grid.addWidget(match_lbl, 2, 0)
+
+        self.match_combo = QComboBox()
+        self.match_combo.setFixedHeight(m.control_h)
+        self.match_combo.setIconSize(QSize(m.icon, m.icon))
+        for text, key, tip in (
+                ("By ID field", MATCH_ID,
+                 "Pair the records that have the same value in the Join field"),
+                ("By location", MATCH_LOCATION,
+                 "Pair the records by where they are: points with the nearest\n"
+                 "point within the distance, lines and polygons by overlap"),
+                ("By ID, then location", MATCH_ID_LOCATION,
+                 "Pair by the Join field first, then pair the records left\n"
+                 "over (no ID, or an ID found on one side only) by location")):
+            self.match_combo.addItem(text, key)
+            self.match_combo.setItemData(self.match_combo.count() - 1, tip,
+                                         _ROLE_TOOLTIP)
+        self.match_combo.setToolTip("How OLD and NEW records are paired")
+
+        self.match_dist_spin = QDoubleSpinBox()
+        self.match_dist_spin.setDecimals(3)
+        self.match_dist_spin.setRange(0.0, 10000000.0)
+        self.match_dist_spin.setSingleStep(0.5)
+        self.match_dist_spin.setValue(DEFAULT_MATCH_DISTANCE)
+        self.match_dist_spin.setFixedWidth(120)
+        self.match_dist_spin.setFixedHeight(m.control_h)
+        self.match_dist_box = W.labelled("Distance", self.match_dist_spin)
 
         self.join_field_combo = QComboBox()
         self.join_field_combo.setMinimumWidth(240)
@@ -723,6 +795,7 @@ class GeoTableCompareDialog(QWidget):
             "Unique identifier field common to both layers.\n"
             "Used to match rows between OLD and NEW."
         )
+        self.join_box = W.labelled("Join field", self.join_field_combo)
 
         self.column_filter_btn = W.button(
             m, "Field(s) to Compare", icons.native(icons.COLUMNS),
@@ -837,7 +910,9 @@ class GeoTableCompareDialog(QWidget):
         # Join row: field pickers on the left, action buttons on the right
         join_row = QHBoxLayout()
         join_row.setSpacing(m.gap)
-        join_row.addWidget(self.join_field_combo)
+        join_row.addWidget(self.match_combo)
+        join_row.addWidget(self.join_box)
+        join_row.addWidget(self.match_dist_box)
         fields_row = W.ButtonRow(m)              # icon-only when narrow
         self.column_filter_btn.setProperty("gtsNameTip", True)
         fields_row.add(self.column_filter_btn)
@@ -1036,6 +1111,14 @@ class GeoTableCompareDialog(QWidget):
         if name == "_geom_status":
             return (icons.field(FK.TEXT, self.theme),
                     f"<b>{name}</b><br>Exact geometry comparison result")
+        if name == "_match":
+            return (icons.field(FK.TEXT, self.theme),
+                    f"<b>{name}</b><br>How the row was paired: ID or location, "
+                    "and Split, Merged or Ambiguous")
+        if name in ("_old_fid", "_new_fid"):
+            side = "OLD" if name == "_old_fid" else "NEW"
+            return (icons.field(FK.INTEGER, self.theme),
+                    f"<b>{name}</b><br>The feature ID in the {side} layer")
         integer = name in ('_vertex_count', '_parts', '_parts_changed')
         icon = icons.field(FK.INTEGER if integer else FK.REAL, self.theme)
         return icon, (f"<b>{name}</b><br>Geometry property "
@@ -1075,24 +1158,6 @@ class GeoTableCompareDialog(QWidget):
             "Reset", icons.UNDO, "reset", "Return the rows to Pending")
         for b in (self.accept_btn, self.reject_btn, self.reset_btn):
             buttons.add(b)
-
-        self.zoom_btn = W.button(
-            m, "Zoom to selection", icons.native(icons.ZOOM_SELECTED),
-            "Select the features of the selected rows in the OLD and NEW\n"
-            "layers, zoom the map to them and flash them\n"
-            "(the NEW shape; the OLD one for Deleted rows).")
-        self.zoom_btn.setEnabled(False)
-        self.map_btn = W.button(
-            m, "Show on map", icons.native(icons.GEOM_DIFF),
-            "Add the geometry that was ADDED (green) and REMOVED (red) for the\n"
-            "selected rows (or all visible rows if none are selected) to the\n"
-            "map, and zoom to it.\n"
-            "Needs 'Compare geometry' to be ticked when comparing.")
-        self.map_btn.setEnabled(False)
-        buttons.add_spacing(m.gap)
-        for b in (self.zoom_btn, self.map_btn):
-            b.setProperty("gtsNameTip", True)
-            buttons.add(b)
         buttons.add_stretch()
         self.review_buttons = buttons
         lay.addWidget(buttons, 1)
@@ -1129,11 +1194,99 @@ class GeoTableCompareDialog(QWidget):
         self.geom_summary_label.setSizePolicy(QSizePolicy.Policy.Preferred,
                                               QSizePolicy.Policy.Preferred)
         lay.addWidget(self.geom_summary_label)
+        self.flag_summary_label = QLabel("")
+        self.flag_summary_label.setObjectName("gtsDim")
+        self.flag_summary_label.setToolTip(
+            "Rows flagged Split, Merged or Ambiguous by the location match:\n"
+            "choose _match in the value filter's field box and type the flag")
+        lay.addWidget(self.flag_summary_label)
 
         self.review_widgets = (
             self.review_scope, self.accept_btn, self.reject_btn,
-            self.reset_btn, self.zoom_btn)
+            self.reset_btn)
         for w in self.review_widgets:
+            w.setEnabled(False)
+        return bar
+
+    def _create_map_bar(self):
+        """The Map row: the map follows the rows and the rows the map, as in
+        QGIS's form view (Highlight, Auto pan, Auto zoom, the previous and
+        next feature), with Zoom to selection and Show on map."""
+        m = self.metrics
+        bar = QWidget()
+        lay = QHBoxLayout(bar)
+        lay.setContentsMargins(2, 0, 0, 0)
+        lay.setSpacing(m.gap)
+        title = self._row_title("Map")
+        title.setToolTip("The map follows the table, and the table the map.\n"
+                         "Nothing is added to the project and your layers "
+                         "are not edited.")
+        lay.addWidget(title)
+
+        buttons = W.ButtonRow(m)
+        self.link_btn = W.button(
+            m, "Link selection", icons.native(icons.LINK),
+            "Selecting rows selects their features in the OLD and NEW layers;\n"
+            "selecting features on the map selects their rows.\n"
+            "The map does not move. Rows hidden by the filters stay hidden.",
+            checkable=True)
+        self.highlight_btn = W.button(
+            m, "Highlight", icons.native(icons.FLASH),
+            "Show the current row's features on the map: OLD outlined,\n"
+            "NEW filled, until you move to another row.",
+            checkable=True)
+        self.pan_btn = W.button(
+            m, "Auto pan", icons.native(icons.PAN_SELECTED),
+            "Pan the map to the current row's features when they are\n"
+            "not in view (as Auto pan in QGIS's form view).",
+            checkable=True)
+        self.follow_zoom_btn = W.button(
+            m, "Auto zoom", icons.native(icons.ZOOM_SELECTED),
+            "Zoom the map to the current row's features\n"
+            "(as Auto zoom in QGIS's form view).",
+            checkable=True)
+        self.prev_change_btn = W.button(
+            m, "Previous change", icons.native(icons.ARROW_UP),
+            "Move to the previous Added, Deleted or Modified row\n"
+            "among the rows shown, in the table's order.")
+        self.next_change_btn = W.button(
+            m, "Next change", icons.native(icons.ARROW_DOWN),
+            "Move to the next Added, Deleted or Modified row\n"
+            "among the rows shown, in the table's order.")
+        self.zoom_btn = W.button(
+            m, "Zoom to selection", icons.native(icons.ZOOM_SELECTED),
+            "Select the features of the selected rows in the OLD and NEW\n"
+            "layers, zoom the map to them and flash them\n"
+            "(the NEW shape; the OLD one for Deleted rows).")
+        self.map_btn = W.button(
+            m, "Show on map", icons.native(icons.GEOM_DIFF),
+            "Add the geometry that was ADDED (green) and REMOVED (red) for the\n"
+            "selected rows (or all visible rows if none are selected) to the\n"
+            "map, and zoom to it.\n"
+            "Needs 'Compare geometry' to be ticked when comparing.")
+        groups = ((self.link_btn,),
+                  (self.highlight_btn, self.pan_btn, self.follow_zoom_btn),
+                  (self.prev_change_btn, self.next_change_btn),
+                  (self.zoom_btn, self.map_btn))
+        for n, group in enumerate(groups):
+            if n:
+                buttons.add_spacing(m.gap)
+            for b in group:
+                b.setProperty("gtsNameTip", True)     # icon-only: name in the tooltip
+                buttons.add(b)
+        buttons.add_stretch()
+        self.map_buttons = buttons
+        lay.addWidget(buttons, 1)
+
+        follow = ST.value("compare/followMap")
+        self.link_btn.setChecked(ST.value("compare/linkSelection"))
+        self.highlight_btn.setChecked(ST.value("compare/highlightRow"))
+        self.pan_btn.setChecked(follow == FOLLOW_PAN)
+        self.follow_zoom_btn.setChecked(follow == FOLLOW_ZOOM)
+        # the moves need results; the switches are settings, always on hand
+        self.map_widgets = (self.prev_change_btn, self.next_change_btn,
+                            self.zoom_btn, self.map_btn)
+        for w in self.map_widgets:
             w.setEnabled(False)
         return bar
 
@@ -1296,6 +1449,7 @@ class GeoTableCompareDialog(QWidget):
         self.new_table_combo.layerChanged.connect(self._on_layer_changed)
         self.join_field_combo.currentIndexChanged.connect(
             self._update_ready_state)
+        self.match_combo.currentIndexChanged.connect(self._update_match_mode)
         self.swap_btn.clicked.connect(self._swap_layers)
 
         self.geom_compare_cb.toggled.connect(self._on_geom_toggle)
@@ -1320,6 +1474,21 @@ class GeoTableCompareDialog(QWidget):
         self.reset_btn.clicked.connect(lambda: self._apply_decision(None))
         self.map_btn.clicked.connect(self.show_changes_on_map)
         self.zoom_btn.clicked.connect(self.zoom_to_selection)
+        # the Map row
+        self.link_btn.toggled.connect(self._on_link_toggled)
+        self.highlight_btn.toggled.connect(self._on_highlight_toggled)
+        self.pan_btn.toggled.connect(
+            lambda on: self._on_follow_toggled(self.pan_btn, on))
+        self.follow_zoom_btn.toggled.connect(
+            lambda on: self._on_follow_toggled(self.follow_zoom_btn, on))
+        self.prev_change_btn.clicked.connect(lambda: self.move_to_change(-1))
+        self.next_change_btn.clicked.connect(lambda: self.move_to_change(1))
+        self.results_table.currentCellChanged.connect(self._on_current_cell)
+        self.results_table.itemSelectionChanged.connect(self._on_rows_selected)
+        self.results_table.model().layoutChanged.connect(self._forget_rows)
+        self._follow_timer.timeout.connect(self._follow_current)
+        self._push_timer.timeout.connect(self._push_selection)
+        QgsProject.instance().layersWillBeRemoved.connect(self._on_layers_removed)
         self.results_table.customContextMenuRequested.connect(self._on_table_menu)
         self.review_out_combo.activated.connect(self._on_review_out_activated)
         self.geom_mode_combo.activated.connect(self._on_mode_activated)
@@ -1342,6 +1511,53 @@ class GeoTableCompareDialog(QWidget):
         self._update_layer_info()
         self.validation_frame.setVisible(False)
         self.clear_validation_btn.setEnabled(False)
+        self._update_match_mode()
+
+    # ------------------------------------------------------------------
+    # Match: by ID field, by location, or both
+    # ------------------------------------------------------------------
+    def _match_mode(self):
+        return self.match_combo.currentData() or MATCH_ID
+
+    @staticmethod
+    def _distance_unit(layer):
+        """The abbreviation of *layer*'s CRS unit ("m", "deg"), or ""."""
+        if layer is None or not layer.isSpatial() or not layer.crs().isValid():
+            return ""
+        return QgsUnitTypes.toAbbreviatedString(layer.crs().mapUnits())
+
+    @staticmethod
+    def _location_kind(old_layer, new_layer):
+        """CM.POINT / LINE / POLYGON when the two layers can be paired by
+        location (the same geometry type), else None."""
+        if not old_layer or not new_layer or not old_layer.isSpatial() \
+                or not new_layer.isSpatial():
+            return None
+        gtype = new_layer.geometryType()
+        if old_layer.geometryType() != gtype:
+            return None
+        return {_GEOM_POINT: CM.POINT, _GEOM_LINE: CM.LINE,
+                _GEOM_POLYGON: CM.POLYGON}.get(gtype)
+
+    def _update_match_mode(self, *_args):
+        mode = self._match_mode()
+        self.join_box.setVisible(mode != MATCH_LOCATION)
+        self.match_dist_box.setVisible(mode != MATCH_ID)
+        new_layer = self.new_table_combo.currentLayer()
+        unit = self._distance_unit(new_layer)
+        self.match_dist_spin.setSuffix(f" {unit}" if unit else "")
+        tip = ("Records within this distance can be paired: a point with the\n"
+               "nearest point, and lines or polygons that do not overlap with\n"
+               "the nearest one (those that overlap pair first).\n"
+               "In the NEW layer's units"
+               + (f" ({unit})" if unit else "")
+               + "; OLD is moved into the NEW layer's CRS first.")
+        if new_layer is not None and new_layer.isSpatial() \
+                and new_layer.crs().isGeographic():
+            tip += ("\nThe NEW layer's CRS is in degrees: use a projected CRS\n"
+                    "to give the distance in metres.")
+        self.match_dist_spin.setToolTip(tip)
+        self.match_dist_box.label.setToolTip(tip)
         self._update_ready_state()
 
     # ------------------------------------------------------------------
@@ -1499,8 +1715,10 @@ class GeoTableCompareDialog(QWidget):
     def _update_ready_state(self, *_args):
         old_layer = self.old_table_combo.currentLayer()
         new_layer = self.new_table_combo.currentLayer()
-        ready = bool(
-            old_layer and new_layer and self.join_field_combo.currentText())
+        mode = self._match_mode()
+        id_ok = mode == MATCH_LOCATION or bool(self.join_field_combo.currentText())
+        place_ok = mode == MATCH_ID or self._location_kind(old_layer, new_layer) is not None
+        ready = bool(old_layer and new_layer and id_ok and place_ok)
         self.validate_btn.setEnabled(ready)
         self.compare_button.setEnabled(ready)
         self.column_filter_btn.setEnabled(bool(old_layer))
@@ -1513,10 +1731,14 @@ class GeoTableCompareDialog(QWidget):
             self._set_status(
                 "OLD and NEW are the same layer — every feature will "
                 "show as Unchanged", "warning")
-        elif not ready:
+        elif not id_ok:
             self._set_status(
                 "The two layers share no field to use as a Join field",
                 "warning")
+        elif not place_ok:
+            self._set_status(
+                "Matching by location needs two layers of the same geometry "
+                "type: points, lines or polygons", "warning")
         elif self._has_results:
             self._set_status(
                 "Layer selection changed — press Compare to refresh "
@@ -1621,14 +1843,27 @@ class GeoTableCompareDialog(QWidget):
             )
             return
 
+        mode = self._match_mode()
         join_field = self.join_field_combo.currentText()
-        if not join_field:
+        if mode != MATCH_LOCATION and not join_field:
             QMessageBox.warning(
                 self, "Warning", "Please select a Join Field first!"
             )
             return
 
         ok_msgs, warn_msgs, err_msgs = [], [], []
+        if mode != MATCH_LOCATION:
+            self._validate_ids(old_layer, new_layer, join_field, mode,
+                               ok_msgs, warn_msgs, err_msgs)
+        self._validate_common(old_layer, new_layer, ok_msgs, warn_msgs, err_msgs)
+        if mode != MATCH_ID:
+            self._validate_location(old_layer, new_layer, join_field, mode,
+                                    ok_msgs, warn_msgs, err_msgs)
+        self._show_validation(ok_msgs, warn_msgs, err_msgs)
+
+    def _validate_ids(self, old_layer, new_layer, join_field, mode,
+                      ok_msgs, warn_msgs, err_msgs):
+        """Duplicate and empty IDs in the Join field."""
 
         def collect_ids(layer):
             ids, nulls = [], 0
@@ -1664,9 +1899,13 @@ class GeoTableCompareDialog(QWidget):
             if nulls:
                 warn_msgs.append(
                     f"{label}: <b>{nulls}</b> record(s) with NULL / empty "
-                    f"join field — these will be skipped"
+                    f"join field — these will be skipped" if mode == MATCH_ID
+                    else f"{label}: <b>{nulls}</b> record(s) with NULL / empty "
+                    f"join field: these are paired by location"
                 )
 
+    def _validate_common(self, old_layer, new_layer, ok_msgs, warn_msgs,
+                         err_msgs):
         old_fields = {f.name() for f in old_layer.fields()}
         new_fields = {f.name() for f in new_layer.fields()}
         only_old = old_fields - new_fields
@@ -1693,6 +1932,59 @@ class GeoTableCompareDialog(QWidget):
                 f"Geometry types differ: OLD = {old_geom}, NEW = {new_geom}"
             )
 
+    def _validate_location(self, old_layer, new_layer, join_field, mode,
+                           ok_msgs, warn_msgs, err_msgs):
+        """What a location match would do: how many records pair, are left
+        over or are flagged, and the records it cannot place."""
+        kind = self._location_kind(old_layer, new_layer)
+        if kind is None:
+            err_msgs.append("Matching by location needs two layers of the same "
+                            "geometry type: points, lines or polygons")
+            return
+        crs = new_layer.crs()
+        unit = self._distance_unit(new_layer)
+        dist = " ".join(t for t in (_fmt_num(self.match_dist_spin.value()), unit) if t)
+        ok_msgs.append(f"Location: within {dist}, in the NEW layer's CRS "
+                       f"({crs.authid() or crs.description()})")
+        if crs.isGeographic():
+            warn_msgs.append("The NEW layer's CRS is in degrees, so the distance "
+                             "is too: use a projected CRS to work in metres")
+        transform = (QgsCoordinateTransform(old_layer.crs(), crs, QgsProject.instance())
+                     if old_layer.crs() != crs else None)
+        by_id = join_field if mode == MATCH_ID_LOCATION else None
+        old_recs = self._read_records(old_layer, by_id, [], [], transform)
+        new_recs = self._read_records(new_layer, by_id, [], [])
+        old_rest, new_rest = set(old_recs), set(new_recs)
+        if by_id:
+            old_ids, new_ids = self._by_id(old_recs), self._by_id(new_recs)
+            both = old_ids.keys() & new_ids.keys()
+            old_rest -= {old_ids[k] for k in both}
+            new_rest -= {new_ids[k] for k in both}
+            ok_msgs.append(f"By ID: <b>{len(both):,}</b> pair(s); {len(old_rest):,} OLD "
+                           f"and {len(new_rest):,} NEW record(s) left for the "
+                           "location match")
+        old_g = {fid: old_recs[fid][2] for fid in old_rest}
+        new_g = {fid: new_recs[fid][2] for fid in new_rest}
+        for label, geoms in (("OLD", old_g), ("NEW", new_g)):
+            missing = sum(1 for g in geoms.values() if not _geom_present(g))
+            if missing:
+                warn_msgs.append(f"{label}: <b>{missing:,}</b> record(s) without a "
+                                 "geometry cannot be paired by location")
+        result = CM.match(old_g, new_g, kind, self.match_dist_spin.value(),
+                          tick=QApplication.processEvents)
+        ok_msgs.append(f"By location: <b>{len(result.pairs):,}</b> pair(s); "
+                       f"{len(result.old_left):,} OLD and {len(result.new_left):,} "
+                       "NEW record(s) not paired")
+        rows = {(o, n) for o, (n, _h, _v) in result.pairs.items()}
+        rows |= {(o, None) for o in result.old_left}
+        rows |= {(None, n) for n in result.new_left}
+        counts = Counter(name for o, n in rows for name in result.flags_of(o, n))
+        if counts:
+            warn_msgs.append("Flagged rows: " + ", ".join(
+                f"<b>{counts[name]:,}</b> {name}" for name in CM.FLAGS if counts[name])
+                + " (check them in the _match column after Compare)")
+
+    def _show_validation(self, ok_msgs, warn_msgs, err_msgs):
         t = self.theme
         html_parts = (
             [f'<span style="color:{t.success};">✓ {m}</span>'
@@ -1797,6 +2089,11 @@ class GeoTableCompareDialog(QWidget):
             text += f"  ·  changes in {self._changed_filter}"
         self.rows_label.setText(text)
         self._update_review_tally()
+        row = tbl.currentRow()
+        if row >= 0 and tbl.isRowHidden(row):
+            self._clear_highlight()      # the current row is filtered out
+        elif not self._highlights:
+            self._follow_current(move=False)
 
     # ====================================================================
     # VALUE FORMATTING & COMPARISON
@@ -2148,11 +2445,16 @@ class GeoTableCompareDialog(QWidget):
                 old_ids.append(old_map[key])
                 if key not in new_map:
                     old_only.append(old_map[key])
-        if old_layer.id() == new_layer.id():
-            new_layer.selectByIds(sorted(set(old_ids) | set(new_ids)), SELECT_SET)
-        else:
-            old_layer.selectByIds(old_ids, SELECT_SET)
-            new_layer.selectByIds(new_ids, SELECT_SET)
+        self._sync_selection = True     # the rows stay as they are
+        try:
+            if old_layer.id() == new_layer.id():
+                new_layer.selectByIds(sorted(set(old_ids) | set(new_ids)),
+                                      SELECT_SET)
+            else:
+                old_layer.selectByIds(old_ids, SELECT_SET)
+                new_layer.selectByIds(new_ids, SELECT_SET)
+        finally:
+            self._sync_selection = False
 
         canvas = self.iface.mapCanvas()
         dest = canvas.mapSettings().destinationCrs()
@@ -2196,6 +2498,336 @@ class GeoTableCompareDialog(QWidget):
         self._set_status(
             f"Selected and zoomed to {n:,} row(s) — {len(new_ids):,} in NEW, "
             f"{len(old_ids):,} in OLD", "success")
+
+    # ------------------------------------------------------------------
+    # The Map row: the map follows the rows, the rows the map
+    # ------------------------------------------------------------------
+
+    def _run_layers(self):
+        """The last run's OLD and NEW layers (None once removed)."""
+        project = QgsProject.instance()
+        return (project.mapLayer(self._run_layer_ids[0] or ""),
+                project.mapLayer(self._run_layer_ids[1] or ""))
+
+    def _row_key(self, row):
+        item = self.results_table.item(row, COL_STATUS)
+        return item.data(_ROLE_USER) if item is not None else None
+
+    def _follow_selections(self):
+        """Results are on show: follow the run layers' selections."""
+        self._unfollow_selections()
+        self._map_live = True
+        seen = set()
+        for layer in self._run_layers():
+            if layer is None or layer.id() in seen:
+                continue
+            seen.add(layer.id())
+            slot = (lambda *_a, lid=layer.id(): self._on_map_selection(lid))
+            layer.selectionChanged.connect(slot)
+            self._selection_layers.append((layer, slot))
+
+    def _unfollow_selections(self):
+        self._map_live = False
+        for layer, slot in self._selection_layers:
+            try:
+                layer.selectionChanged.disconnect(slot)
+            except (TypeError, RuntimeError):
+                pass                     # the layer is already deleted
+        self._selection_layers = []
+
+    def _on_layers_removed(self, layer_ids):
+        """A compared layer leaves the project: its highlight goes and its
+        selection is no longer followed."""
+        gone = set(layer_ids) & {lid for lid in self._run_layer_ids if lid}
+        if not gone:
+            return
+        self._clear_highlight()
+        keep = []
+        for layer, slot in self._selection_layers:
+            if layer.id() in gone:
+                try:
+                    layer.selectionChanged.disconnect(slot)
+                except (TypeError, RuntimeError):
+                    pass
+            else:
+                keep.append((layer, slot))
+        self._selection_layers = keep
+
+    def _forget_rows(self, *_args):
+        self._key_rows = None            # sorted: the rows moved
+
+    def _keys_by_fid(self, side):
+        """{feature id: [row keys]} of one side, built once a run."""
+        if self._fid_keys is None:
+            self._fid_keys = {}
+        if side not in self._fid_keys:
+            keys = {}
+            for key, fid in self._fid_maps[side].items():
+                keys.setdefault(fid, []).append(key)
+            self._fid_keys[side] = keys
+        return self._fid_keys[side]
+
+    def _rows_by_key(self):
+        """{row key: table row}, built again after a sort."""
+        if self._key_rows is None:
+            tbl = self.results_table
+            rows = {}
+            for row in range(tbl.rowCount()):
+                item = tbl.item(row, COL_STATUS)
+                if item is not None:
+                    rows[item.data(_ROLE_USER)] = row
+            self._key_rows = rows
+        return self._key_rows
+
+    def _selected_rows(self):
+        """The selected rows that are shown, in table order."""
+        tbl = self.results_table
+        rows = set()
+        for rng in tbl.selectionModel().selection():
+            rows.update(range(rng.top(), rng.bottom() + 1))
+        return sorted(r for r in rows if not tbl.isRowHidden(r))
+
+    def _side_fids(self, keys, side):
+        fid_of = self._fid_maps[side]
+        return {fid_of[k] for k in keys if k in fid_of}
+
+    def _select_features(self, keys, skip_layer_id=None):
+        """Select the features of *keys* in the OLD and NEW layers (one
+        layer compared with itself: both sides in it)."""
+        old_layer, new_layer = self._run_layers()
+        wanted = {}
+        for side, layer in (("old", old_layer), ("new", new_layer)):
+            if layer is None or not self._map_live:
+                continue
+            wanted.setdefault(layer.id(), [layer, set()])[1].update(
+                self._side_fids(keys, side))
+        self._sync_selection = True
+        try:
+            for lid, (layer, fids) in wanted.items():
+                if lid != skip_layer_id:
+                    layer.selectByIds(sorted(fids), SELECT_SET)
+        finally:
+            self._sync_selection = False
+
+    def _on_rows_selected(self):
+        if self._sync_selection or not self._map_live \
+                or not self.link_btn.isChecked():
+            return
+        self._push_timer.start()
+
+    def _push_selection(self):
+        """Link selection: the selected rows select their features."""
+        if not self._map_live or not self.link_btn.isChecked():
+            return
+        keys = [self._row_key(r) for r in self._selected_rows()]
+        self._select_features(keys)
+
+    def _on_map_selection(self, layer_id):
+        """Link selection: features selected on the map select their rows;
+        the other layer then selects the features of those rows."""
+        if self._sync_selection or not self._map_live \
+                or not self.link_btn.isChecked():
+            return
+        self._push_timer.stop()
+        layer = QgsProject.instance().mapLayer(layer_id)
+        if layer is None:
+            return
+        sides = [side for side, lid in zip(("old", "new"), self._run_layer_ids)
+                 if lid == layer_id]
+        tbl = self.results_table
+        rows_of = self._rows_by_key()
+        rows, keys, unshown = set(), set(), 0
+        for fid in layer.selectedFeatureIds():
+            shown = False
+            for side in sides:
+                for key in self._keys_by_fid(side).get(fid, ()):
+                    row = rows_of.get(key)
+                    if row is None or tbl.isRowHidden(row):
+                        continue
+                    rows.add(row)
+                    keys.add(key)
+                    shown = True
+            if not shown:
+                unshown += 1
+        self._select_rows(sorted(rows))
+        self._select_features(keys, skip_layer_id=layer_id)
+        text = f"{len(rows):,} row(s) selected from the map"
+        if unshown:
+            text += (f" · {unshown:,} selected feature(s) have no row showing"
+                     " (hidden by the filters, or added after Compare)")
+        self._set_status(text, "warning" if unshown else "info")
+
+    def _select_rows(self, rows):
+        """Select whole *rows* (sorted) without moving the current row."""
+        tbl = self.results_table
+        last = tbl.columnCount() - 1
+        selection = QItemSelection()
+        model = tbl.model()
+        start = prev = None
+        for row in rows + [None]:
+            if start is not None and (row is None or row != prev + 1):
+                selection.select(model.index(start, 0), model.index(prev, last))
+                start = None
+            if row is not None and start is None:
+                start = row
+            prev = row
+        model_sel = tbl.selectionModel()
+        self._sync_selection = True
+        try:
+            # cleared first: Qt compares a new selection with the old one
+            # range by range (50,000 scattered rows: half a minute)
+            model_sel.clearSelection()
+            model_sel.select(selection, QItemSelectionModel.SelectionFlag.Select)
+        finally:
+            self._sync_selection = False
+        if rows and last >= 0:
+            top = tbl.rowAt(0)
+            bottom = tbl.rowAt(tbl.viewport().height() - 1)
+            if top < 0 or bottom < 0 or not any(
+                    top <= r <= bottom for r in rows):
+                tbl.scrollToItem(tbl.item(rows[0], COL_STATUS))
+
+    def _on_link_toggled(self, on):
+        ST.set_value("compare/linkSelection", on)
+        if on:
+            self._push_selection()
+
+    def _on_highlight_toggled(self, on):
+        ST.set_value("compare/highlightRow", on)
+        if on:
+            self._follow_current(move=False)
+        else:
+            self._clear_highlight()
+
+    def _on_follow_toggled(self, button, on):
+        """Auto pan or Auto zoom: one, or neither (as QGIS's form view)."""
+        other = self.follow_zoom_btn if button is self.pan_btn else self.pan_btn
+        if on and other.isChecked():
+            other.blockSignals(True)
+            other.setChecked(False)
+            other.blockSignals(False)
+        ST.set_value("compare/followMap", self._follow_mode())
+        if on:
+            self._follow_current()
+
+    def _follow_mode(self):
+        if self.pan_btn.isChecked():
+            return FOLLOW_PAN
+        if self.follow_zoom_btn.isChecked():
+            return FOLLOW_ZOOM
+        return FOLLOW_NONE
+
+    def _on_current_cell(self, row, _col, prev_row, _prev_col):
+        if row != prev_row:
+            self._follow_timer.start()
+
+    def _row_pair(self, row):
+        """[(side, layer, geometry)] of the row's OLD and NEW features."""
+        key = self._row_key(row)
+        pair = []
+        for side, layer in zip(("old", "new"), self._run_layers()):
+            fid = self._fid_maps[side].get(key)
+            if fid is None or layer is None or not layer.isSpatial():
+                continue
+            feat = layer.getFeature(fid)
+            if feat.isValid() and _geom_present(feat.geometry()):
+                pair.append((side, layer, QgsGeometry(feat.geometry())))
+        return pair
+
+    def _follow_current(self, move=True):
+        """The current row's pair: highlighted, and the map panned or zoomed
+        to it (*move*)."""
+        self._clear_highlight()
+        tbl = self.results_table
+        row = tbl.currentRow()
+        if not self._map_live or row < 0 or tbl.isRowHidden(row):
+            return
+        mode = self._follow_mode() if move else FOLLOW_NONE
+        if not self.highlight_btn.isChecked() and mode == FOLLOW_NONE:
+            return
+        pair = self._row_pair(row)
+        if not pair:
+            return
+        if mode != FOLLOW_NONE:
+            self._move_map_to(pair, mode)
+        if self.highlight_btn.isChecked():
+            self._draw_highlight(pair)
+
+    def _move_map_to(self, pair, mode):
+        """Pan (when out of view) or zoom to the pair, as QGIS's form view."""
+        canvas = self.iface.mapCanvas()
+        dest = canvas.mapSettings().destinationCrs()
+        extent = QgsRectangle()
+        extent.setNull()
+        for _side, layer, geom in pair:
+            try:
+                box = QgsCoordinateTransform(
+                    layer.crs(), dest, QgsProject.instance()
+                ).transformBoundingBox(geom.boundingBox())
+            except QgsCsException:
+                continue
+            extent.combineExtentWith(box)
+        if extent.isNull():
+            return
+        if mode == FOLLOW_ZOOM:
+            canvas.zoomToFeatureExtent(extent)
+        elif not canvas.extent().contains(extent):
+            canvas.setCenter(extent.center())
+            canvas.refresh()
+
+    def _draw_highlight(self, pair):
+        """OLD outlined in the OLD colour, NEW filled in the NEW colour, with
+        QGIS's temporary highlight (as the Identify tool's)."""
+        canvas = self.iface.mapCanvas()
+        # NEW first, so the OLD outline is drawn over its fill
+        for side, layer, geom in sorted(pair, key=lambda p: p[0] != "new"):
+            name, width = HIGHLIGHT_COLOURS[side]
+            colour = QColor(name)
+            fill = QColor(colour)
+            fill.setAlpha(HIGHLIGHT_FILL_ALPHA if side == "new" else 0)
+            item = QgsHighlight(canvas, geom, layer)
+            item.setColor(colour)
+            item.setFillColor(fill)
+            item.setWidth(width)
+            item.show()
+            self._highlights.append(item)
+
+    def _clear_highlight(self):
+        if not self._highlights:
+            return
+        scene = self.iface.mapCanvas().scene()
+        for item in self._highlights:
+            try:
+                scene.removeItem(item)
+                sip.delete(item)         # the map owned it; nothing does now
+            except RuntimeError:
+                pass                     # the map is already gone
+        self._highlights = []
+
+    def move_to_change(self, step):
+        """Previous (*step* -1) or next (+1) row that is not Unchanged,
+        among the rows shown, in the table's order."""
+        tbl = self.results_table
+        count = tbl.rowCount()
+        current = tbl.currentRow()
+        if current < 0:
+            current = -1 if step > 0 else count
+        row = current + step
+        while 0 <= row < count:
+            item = tbl.item(row, COL_STATUS)
+            if not tbl.isRowHidden(row) and item is not None \
+                    and item.text() != "Unchanged":
+                break
+            row += step
+        else:
+            self._set_status("No change below" if step > 0
+                             else "No change above", "warning")
+            return
+        col = max(tbl.currentColumn(), 0)
+        tbl.clearSelection()
+        tbl.setCurrentCell(row, col)
+        tbl.selectRow(row)
+        tbl.scrollToItem(tbl.item(row, col))
 
     # ------------------------------------------------------------------
     # Help and validation
@@ -2526,6 +3158,11 @@ class GeoTableCompareDialog(QWidget):
              f"{exported:,} of {self.results_table.rowCount():,} "
              f"(filters applied)"),
         ]
+        if info.get("match"):            # a location match (By ID field: as v1.1)
+            meta[3:4] = [("Match", info["match"]),
+                         ("Join field", info.get("join_field") or "—"),
+                         ("Rows flagged", f"{info.get('flagged', 0):,} (Split, "
+                                          "Merged or Ambiguous)")]
         row = 3
         for label, value in meta:
             ws.cell(row=row, column=1, value=label).font = bold
@@ -2664,7 +3301,12 @@ class GeoTableCompareDialog(QWidget):
                         rejected.add(name)
             decision = (self.decisions.get(key) or "Pending") \
                 if status in REVIEWABLE else None
-            rows.append(CX.Row(key, status, decision, changed, rejected))
+            match = None
+            if self._match_run:
+                match = {"_match": self._match_info.get(key, ("",))[0],
+                         "_old_fid": self._fid_maps["old"].get(key),
+                         "_new_fid": self._fid_maps["new"].get(key)}
+            rows.append(CX.Row(key, status, decision, changed, rejected, match))
         return rows
 
     def export_features(self):
@@ -2889,11 +3531,18 @@ class GeoTableCompareDialog(QWidget):
             )
             return
 
+        mode = self._match_mode()
         join_field = self.join_field_combo.currentText()
-        if not join_field:
+        if mode != MATCH_LOCATION and not join_field:
             QMessageBox.warning(
                 self, "Warning", "No Join Field available!"
             )
+            return
+        if mode != MATCH_ID and self._location_kind(old_layer, new_layer) is None:
+            QMessageBox.warning(
+                self, "Warning",
+                "Matching by location needs two layers of the same geometry "
+                "type: points, lines or polygons.")
             return
 
         self.progress_bar.setVisible(True)
@@ -2904,6 +3553,11 @@ class GeoTableCompareDialog(QWidget):
         self._set_status("Comparing tables…", "busy")
         QApplication.processEvents()
 
+        # the old run's highlight goes; its selections are not followed
+        self._follow_timer.stop()
+        self._push_timer.stop()
+        self._clear_highlight()
+        self._unfollow_selections()
         try:
             self.results_table.setRowCount(0)
             self.results_table.setColumnCount(0)
@@ -2920,6 +3574,8 @@ class GeoTableCompareDialog(QWidget):
                 f.name() for f in old_layer.fields()
                 if f.name() in new_field_set
             ]
+            if mode != MATCH_ID:         # the match columns are the tool's own
+                attr_fields = [f for f in attr_fields if f not in MATCH_COLUMNS]
 
             if not self.columns_to_check:
                 self.columns_to_check = [
@@ -2945,17 +3601,32 @@ class GeoTableCompareDialog(QWidget):
             self.progress_bar.setValue(5)
             QApplication.processEvents()
 
-            old_features = self._read_features(
-                old_layer, join_field, attr_fields, geom_fields,
-                old_geoms if geom_diff_on else None, to_new_crs,
-                self._fid_maps["old"])
-            self.progress_bar.setValue(25)
-            QApplication.processEvents()
+            self._match_info, self._row_sort, self._match_run = {}, None, ""
+            if mode == MATCH_ID:
+                old_features = self._read_features(
+                    old_layer, join_field, attr_fields, geom_fields,
+                    old_geoms if geom_diff_on else None, to_new_crs,
+                    self._fid_maps["old"])
+                self.progress_bar.setValue(25)
+                QApplication.processEvents()
 
-            new_features = self._read_features(
-                new_layer, join_field, attr_fields, geom_fields,
-                new_geoms if geom_diff_on else None, None,
-                self._fid_maps["new"])
+                new_features = self._read_features(
+                    new_layer, join_field, attr_fields, geom_fields,
+                    new_geoms if geom_diff_on else None, None,
+                    self._fid_maps["new"])
+            else:
+                dist = " ".join(t for t in (_fmt_num(self.match_dist_spin.value()),
+                                            self._distance_unit(new_layer)) if t)
+                self._match_run = (
+                    f"By location (within {dist})" if mode == MATCH_LOCATION
+                    else f"By ID ({join_field}), then location (within {dist})")
+                place_crs = (QgsCoordinateTransform(
+                    old_layer.crs(), new_layer.crs(), QgsProject.instance())
+                    if old_layer.crs() != new_layer.crs() else None)
+                old_features, new_features = self._pair_records(
+                    mode, old_layer, new_layer, join_field, attr_fields,
+                    geom_fields, old_geoms if geom_diff_on else None,
+                    new_geoms if geom_diff_on else None, place_crs)
             self.progress_bar.setValue(45)
             QApplication.processEvents()
 
@@ -2980,7 +3651,8 @@ class GeoTableCompareDialog(QWidget):
 
             self._display_results(
                 old_features, new_features,
-                attr_fields + geom_fields,
+                (list(MATCH_COLUMNS) if mode != MATCH_ID else [])
+                + attr_fields + geom_fields,
                 list(self.columns_to_check) + geom_fields,
                 old_layer.name(), new_layer.name(),
                 geom_diffs, gtype, progress_base
@@ -3018,6 +3690,162 @@ class GeoTableCompareDialog(QWidget):
                 geom_store[key] = geom
             features[key] = data
         return features
+
+    # -- matching by location -------------------------------------------
+
+    def _read_records(self, layer, join_field, attr_fields, geom_fields,
+                      transform=None):
+        """{feature id: (join value or None, data, geometry)} of every record
+        of *layer*, the geometry moved by *transform* (into NEW's CRS)."""
+        records = {}
+        poke = CM.ticker(QApplication.processEvents)
+        for feat in layer.getFeatures():
+            poke()
+            key = feat[join_field] if join_field else None
+            if key == NULL:
+                key = None
+            data = {fn: feat[fn] for fn in attr_fields}
+            if geom_fields:
+                self._add_geom_properties(data, feat.geometry())
+            geom = QgsGeometry(feat.geometry())
+            if transform is not None and _geom_present(geom):
+                try:
+                    geom.transform(transform)
+                except QgsCsException:
+                    geom = QgsGeometry()
+            records[feat.id()] = (key, data, geom)
+        return records
+
+    @staticmethod
+    def _by_id(records):
+        """{join value: feature id}: the last record of each value, as
+        By ID field pairs them."""
+        return {key: fid for fid, (key, _d, _g) in records.items() if key is not None}
+
+    def _pair_records(self, mode, old_layer, new_layer, join_field, attr_fields,
+                      geom_fields, old_geoms, new_geoms, transform):
+        """Pair OLD and NEW records by location (after the ID with
+        MATCH_ID_LOCATION).  Returns (old_features, new_features) keyed by
+        row key, as _read_features gives them, and fills the feature id
+        maps, *old_geoms* / *new_geoms* (when given), self._match_info and
+        self._row_sort."""
+        old_recs = self._read_records(old_layer, join_field if mode == MATCH_ID_LOCATION
+                                      else None, attr_fields, geom_fields, transform)
+        self.progress_bar.setValue(20)
+        QApplication.processEvents()
+        new_recs = self._read_records(new_layer, join_field if mode == MATCH_ID_LOCATION
+                                      else None, attr_fields, geom_fields)
+        self.progress_bar.setValue(30)
+        QApplication.processEvents()
+        unit = self._distance_unit(new_layer)
+        old_features, new_features, order = {}, {}, {}
+
+        def add(key, o, n, text, tip, flagged, sort):
+            for side, fid, recs, feats, geoms in (
+                    ("old", o, old_recs, old_features, old_geoms),
+                    ("new", n, new_recs, new_features, new_geoms)):
+                if fid is None:
+                    continue
+                self._fid_maps[side][key] = fid
+                data = dict(recs[fid][1])
+                data.update({"_match": text, "_old_fid": o, "_new_fid": n})
+                feats[key] = data
+                if geoms is not None:
+                    geoms[key] = recs[fid][2]
+            self._match_info[key] = (text, tip, flagged)
+            order[key] = sort
+
+        poke = CM.ticker(QApplication.processEvents)
+        old_rest, new_rest = set(old_recs), set(new_recs)
+        if mode == MATCH_ID_LOCATION:
+            old_ids, new_ids = self._by_id(old_recs), self._by_id(new_recs)
+            for key in old_ids.keys() & new_ids.keys():
+                poke()
+                o, n = old_ids[key], new_ids[key]
+                add(key, o, n, "ID", f"OLD feature {o} and NEW feature {n}\n"
+                    f"Paired by ID: the same {join_field} in both", False,
+                    (0, str(key)))
+                old_rest.discard(o)
+                new_rest.discard(n)
+
+        kind = self._location_kind(old_layer, new_layer)
+        result = CM.match({fid: old_recs[fid][2] for fid in old_rest},
+                          {fid: new_recs[fid][2] for fid in new_rest},
+                          kind, self.match_dist_spin.value(),
+                          tick=QApplication.processEvents)
+
+        def unique(key):
+            while key in order:          # an ID that reads like a location key
+                key += " (location)"
+            return key
+
+        rows = [(o, n, how, value) for o, (n, how, value) in result.pairs.items()]
+        rows += [(o, None, None, None) for o in result.old_left]
+        rows += [(None, n, None, None) for n in result.new_left]
+        for o, n, how, value in rows:
+            poke()
+            flags = result.flags_of(o, n)
+            key = unique(f"OLD {o} / NEW {n}" if o is not None and n is not None
+                         else f"OLD {o}" if o is not None else f"NEW {n}")
+            add(key, o, n, self._match_text(how, value, flags, unit),
+                self._match_tip(o, n, how, value, flags, unit), bool(flags),
+                (1, 0, n, -1 if o is None else o) if n is not None else (1, 1, o))
+        self._row_sort = order.get
+        return old_features, new_features
+
+    @staticmethod
+    def _match_text(how, value, flags, unit):
+        """The _match cell: how the row was paired, then its flags."""
+        parts = []
+        if how == CM.NEAR:
+            parts.append(f"Location, {_fmt_num(round(value, 3))}"
+                         f"{' ' + unit if unit else ''} apart")
+        elif how == CM.OVERLAP:
+            parts.append(f"Location, {value * 100:.1f}% in common")
+        parts += [name for name in CM.FLAGS if name in flags]
+        return ", ".join(parts)
+
+    @staticmethod
+    def _match_tip(o, n, how, value, flags, unit):
+        def ids(side, fids):
+            return f"{side} " + ", ".join(str(f) for f in fids)
+
+        if o is not None and n is not None:
+            lines = [f"OLD feature {o} and NEW feature {n}"]
+        elif o is not None:
+            lines = [f"OLD feature {o}: no NEW feature paired with it"]
+        else:
+            lines = [f"NEW feature {n}: no OLD feature paired with it"]
+        if how == CM.NEAR:
+            lines.append(f"Paired by location: {_fmt_num(round(value, 3))}"
+                         f"{' ' + unit if unit else ''} apart")
+        elif how == CM.OVERLAP:
+            lines.append(f"Paired by location: {value * 100:.1f}% in common "
+                         "(what they share over both together)")
+        olds, news = flags.get(CM.SPLIT, ([], []))
+        if news:
+            lines.append(f"Split: {ids('NEW', news)} also came from OLD {o} "
+                         "(over half of each lies within it)")
+        if olds:
+            lines.append(f"Split: over half of NEW {n} lies within "
+                         f"{ids('OLD', olds)}, paired with another NEW feature")
+        olds, news = flags.get(CM.MERGED, ([], []))
+        if olds:
+            lines.append(f"Merged: {ids('OLD', olds)} also went into NEW {n} "
+                         "(over half of each lies within it)")
+        if news:
+            lines.append(f"Merged: over half of OLD {o} lies within "
+                         f"{ids('NEW', news)}, paired with another OLD feature")
+        olds, news = flags.get(CM.AMBIGUOUS, ([], []))
+        if olds or news:
+            others = ", ".join([f"OLD {f}" for f in olds] + [f"NEW {f}" for f in news])
+            if o is not None and n is not None:
+                lines.append(f"Ambiguous: {others} matched as well; the lower "
+                             "feature ID was paired")
+            else:
+                lines.append(f"Ambiguous: matched {others} as well as the "
+                             "feature paired with it, which has the lower ID")
+        return "\n".join(lines)
 
     def _compute_geom_diffs(self, old_geoms, new_geoms, gtype, by_part):
         """Per-feature geometry analysis (whole feature or part by part)."""
@@ -3205,7 +4033,8 @@ class GeoTableCompareDialog(QWidget):
         )
         geom_props = set(self._get_geom_field_names())
         self._columns = (
-            [("prop" if fn in geom_props else "attr", fn)
+            [("match" if fn in MATCH_COLUMNS and self._match_run
+              else "prop" if fn in geom_props else "attr", fn)
              for fn in display_fields]
             + [("extra", name) for name in extra_names])
         extra_tips = {
@@ -3234,7 +4063,8 @@ class GeoTableCompareDialog(QWidget):
         geom_field_set = set(self._get_geom_field_names())
         check_set = set(check_fields)
 
-        for row, fid in enumerate(sorted(all_ids, key=str)):
+        flagged = 0
+        for row, fid in enumerate(sorted(all_ids, key=self._row_sort or str)):
             in_old = fid in old_features
             in_new = fid in new_features
             changed_fields = set()
@@ -3303,7 +4133,10 @@ class GeoTableCompareDialog(QWidget):
                 else:
                     item = self._new_row_item(
                         self.format_value(data.get(fn, '')), status)
+                    if fn == "_match" and fid in self._match_info:
+                        item.setToolTip(self._match_info[fid][1])
                 tbl.setItem(row, col, item)
+            flagged += bool(self._match_info.get(fid, (0, 0, False))[2])
 
             for col, name in enumerate(
                     extra_names, COL_FIRST_FIELD + len(display_fields)):
@@ -3338,15 +4171,18 @@ class GeoTableCompareDialog(QWidget):
             display_fields + extra_names, COL_FIRST_FIELD)}
         self.results_stack.setCurrentIndex(1)
         self.export_btn.setEnabled(True)
-        for w in self.review_widgets:
+        for w in self.review_widgets + self.map_widgets:
             w.setEnabled(True)
         self.map_btn.setEnabled(bool(geom_diffs))
+        self._fid_keys = self._key_rows = None
+        self._follow_selections()
 
         for status in STATUSES:
             self._set_filter_count(status, counts[status])
         self.geom_summary_label.setText(
             f"{geom_change_count:,} geometry change(s)"
             if (geom_field_set or geom_diffs) else "")
+        self.flag_summary_label.setText(f"{flagged:,} flagged" if self._match_run else "")
 
         # Field picker for the value filter (same icons/tooltips as Join field)
         previous = self.filter_field_combo.currentText()
@@ -3381,6 +4217,11 @@ class GeoTableCompareDialog(QWidget):
             "review_path": self._review_saved if geom_diffs else "",
             "counts": dict(counts),
         }
+        if self._match_run:              # a location match
+            self._compare_info["match"] = self._match_run
+            self._compare_info["flagged"] = flagged
+            if self._match_run.startswith("By location"):
+                self._compare_info["join_field"] = ""
 
         self.apply_filters()
 

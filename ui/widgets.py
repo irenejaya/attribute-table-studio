@@ -17,6 +17,8 @@ Shared widgets, so every Attribute Table Studio tool looks and behaves the same.
   room, e.g. docked.
 - :class:`LayerCombo`: layer picker listing every layer with its CRS, with
   a drop-down list wide enough for the full names.
+- :class:`SearchLayerCombo`: LayerCombo whose list has a search box and the
+  Layers panel's groups (Join Table).
 - :class:`StatusStrip`: the bottom status line (framed, coloured accent)
   with a Cancel button while a job runs.
 - :class:`FieldChecklistDialog`: searchable field checklist used by
@@ -35,8 +37,9 @@ from qgis.PyQt.QtWidgets import (
     QAbstractItemView, QComboBox, QCompleter, QDialog, QDialogButtonBox, QFrame,
     QHBoxLayout, QHeaderView, QLabel, QLayout, QLineEdit, QListView, QListWidget,
     QListWidgetItem, QSizePolicy, QStyle, QStyledItemDelegate, QToolButton,
-    QVBoxLayout, QWidget,
+    QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
+from qgis.core import QgsIconUtils, QgsProject
 from qgis.gui import QgsMapLayerComboBox
 
 from ..core import fields as F
@@ -101,6 +104,295 @@ class LayerCombo(QgsMapLayerComboBox):
                       for i in range(self.count())), default=0)
         self.view().setMinimumWidth(min(widest + self.iconSize().width() + 48, 1400))
         super().showPopup()
+
+
+def layer_groups(node, root):
+    """Names of the Layers panel groups a layer tree *node* sits in,
+    outermost first."""
+    names = []
+    parent = node.parent() if node is not None else None
+    while parent is not None and parent is not root:
+        names.append(parent.name())
+        parent = parent.parent()
+    return names[::-1]
+
+
+_LAYER_ID = Qt.ItemDataRole.UserRole + 40      # popup row: layer id, "" = no layer
+GROUP_SEP = " › "                           # Group › Subgroup
+NOT_IN_PROJECT = "Not in the project yet"
+
+
+class SearchLayerCombo(LayerCombo):
+    """LayerCombo whose list has a search box and the Layers panel's
+    groups.  With no search the layers stand under their group headings,
+    in the panel's order; a search matches a layer's name or the name of a
+    group it sits in and lists each match with its groups (Group ›
+    Subgroup) dimmed after the name, so two layers of the same name can be
+    told apart.  Layers given with setAdditionalLayers (a dropped file)
+    come last, under *Not in the project yet*."""
+
+    def __init__(self, metrics, theme, parent=None):
+        super().__init__(metrics, parent)
+        self.popup = LayerSearchPopup(self, metrics, theme)
+
+    def showPopup(self):
+        self.popup.open_below()
+
+    def hidePopup(self):
+        self.popup.hide()
+        super().hidePopup()
+
+
+class LayerSearchPopup(QFrame):
+    """The list of a :class:`SearchLayerCombo`: search box, layer tree,
+    count.  Up / Down move, Enter or a click picks, Escape closes; typing
+    in the list goes to the search box."""
+
+    MAX_ROWS = 16
+
+    def __init__(self, combo, metrics, theme):
+        super().__init__(combo, Qt.WindowType.Popup)
+        self.combo = combo
+        self.metrics = metrics
+        self.theme = theme
+        self.layers = {}                         # layer id -> layer (rows shown)
+        self.total = 0
+        self.setObjectName("gtsLayerPopup")
+        self.setStyleSheet(
+            f"QFrame#gtsLayerPopup {{ background: {theme.card}; "
+            f"border: 1px solid {theme.border}; }}"
+            f"QTreeWidget {{ background: {theme.card}; color: {theme.text}; "
+            f"border: none; outline: 0; }}"
+            f"QTreeWidget::item {{ padding: 3px 2px; }}"
+            f"QLabel#gtsDim {{ color: {theme.text_dim}; }}")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(4, 4, 4, 4)
+        lay.setSpacing(4)
+        self.search = QLineEdit(self)
+        self.search.setPlaceholderText("Search layers and groups")
+        self.search.setClearButtonEnabled(True)
+        self.search.setFixedHeight(metrics.control_h)
+        lay.addWidget(self.search)
+        self.tree = QTreeWidget(self)
+        self.tree.setColumnCount(2)
+        self.tree.setHeaderHidden(True)
+        self.tree.setUniformRowHeights(True)
+        self.tree.setIndentation(16)
+        self.tree.setIconSize(QSize(metrics.icon, metrics.icon))
+        self.tree.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.tree.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.tree.setMouseTracking(True)
+        self.tree.header().setStretchLastSection(True)
+        lay.addWidget(self.tree, 1)
+        foot = QHBoxLayout()
+        foot.setContentsMargins(4, 0, 4, 0)
+        self.count_label = label("", "dim")
+        foot.addWidget(self.count_label)
+        foot.addStretch(1)
+        foot.addWidget(label("↑↓ choose  •  Enter pick", "dim"))
+        lay.addLayout(foot)
+        self.search.textChanged.connect(lambda *_: self.fill())
+        self.tree.itemClicked.connect(lambda item, _col: self.pick(item))
+        self.search.installEventFilter(self)
+        self.tree.installEventFilter(self)
+        # the row under a moving mouse lights up (not on a scroll under a
+        # still one, which would move the current row away)
+        self.tree.viewport().installEventFilter(self)
+
+    # ---- rows ----
+    def entries(self):
+        """[(layer, text, groups or None)] of the layers the box lists, in
+        the Layers panel's order; None: not in the panel (a dropped file)."""
+        listed = {}
+        for i in range(self.combo.count()):
+            layer = self.combo.layer(i)
+            if layer is not None:
+                listed[layer.id()] = (layer, self.combo.itemText(i))
+        root = QgsProject.instance().layerTreeRoot()
+        out = []
+        for node in root.findLayers():
+            hit = listed.pop(node.layerId(), None)
+            if hit is not None:
+                out.append((hit[0], hit[1], layer_groups(node, root)))
+        rest = sorted(listed.values(), key=lambda hit: hit[1].lower())
+        out.extend((layer, text, None) for layer, text in rest)
+        return out
+
+    def _layer_item(self, parent, layer, text, groups, show_groups):
+        item = QTreeWidgetItem(parent)
+        item.setText(0, text)
+        item.setIcon(0, QgsIconUtils.iconForLayer(layer))
+        item.setData(0, _LAYER_ID, layer.id())
+        where = NOT_IN_PROJECT if groups is None else GROUP_SEP.join(groups)
+        if show_groups and where:
+            item.setText(1, where)
+            item.setForeground(1, QColor(self.theme.text_dim))
+        item.setToolTip(0, f"{text}\n{where}" if where else text)
+        self.layers[layer.id()] = layer
+        return item
+
+    def _heading(self, parent, text, italic=False):
+        item = QTreeWidgetItem(parent)
+        item.setText(0, text)
+        font = QFont(self.tree.font())
+        font.setBold(not italic)
+        font.setItalic(italic)
+        item.setFont(0, font)
+        if not italic:
+            item.setIcon(0, icons.native(icons.FOLDER))
+        item.setFlags(Qt.ItemFlag.ItemIsEnabled)
+        return item
+
+    def fill(self):
+        """Rows for the search text: the tree of groups, or the matches."""
+        text = self.search.text().strip().lower()
+        self.tree.clear()
+        self.layers = {}
+        entries = self.entries()
+        self.total = len(entries)
+        shown, first = 0, None
+        if not text and self.combo.allowEmptyLayer() \
+                and self.combo.currentLayer() is not None:
+            none = QTreeWidgetItem(self.tree)
+            none.setText(0, "No layer")
+            font = QFont(self.tree.font())
+            font.setItalic(True)
+            none.setFont(0, font)
+            none.setForeground(0, QColor(self.theme.text_dim))
+            none.setData(0, _LAYER_ID, "")
+        headings = {}
+        for layer, text_shown, groups in entries:
+            if text:
+                names = [text_shown.lower()] + [g.lower() for g in (groups or [])]
+                if not any(text in n for n in names):
+                    continue
+                item = self._layer_item(self.tree, layer, text_shown, groups, True)
+            else:
+                parent = self.tree.invisibleRootItem()
+                path = (NOT_IN_PROJECT,) if groups is None else tuple(groups)
+                for depth in range(len(path)):
+                    key = path[:depth + 1]
+                    if key not in headings:
+                        headings[key] = self._heading(parent, key[-1],
+                                                      italic=groups is None)
+                    parent = headings[key]
+                item = self._layer_item(parent, layer, text_shown, groups, False)
+            shown += 1
+            if first is None:            # (an item without children is falsy)
+                first = item
+        self.tree.expandAll()
+        self.tree.resizeColumnToContents(0)
+        noun = "layer" if self.total == 1 else "layers"
+        self.count_label.setText(f"{self.total:,} {noun}" if not text
+                                 else f"{shown:,} of {self.total:,} {noun}")
+        current = None if text else self.item_for(self.combo.currentLayer())
+        if current is None:
+            current = first
+        if current is not None:
+            self.tree.setCurrentItem(current)
+            self.tree.scrollToItem(current)
+
+    def items(self):
+        """Every row, top to bottom."""
+        out = []
+
+        def walk(item):
+            for i in range(item.childCount()):
+                child = item.child(i)
+                out.append(child)
+                walk(child)
+        walk(self.tree.invisibleRootItem())
+        return out
+
+    def layer_items(self):
+        """The rows that pick something (layers, and No layer)."""
+        return [it for it in self.items() if it.data(0, _LAYER_ID) is not None]
+
+    def item_for(self, layer):
+        if layer is None:
+            return None
+        found = [it for it in self.items() if it.data(0, _LAYER_ID) == layer.id()]
+        return found[0] if found else None
+
+    # ---- opening, picking ----
+    def open_below(self):
+        self.search.blockSignals(True)
+        self.search.clear()
+        self.search.blockSignals(False)
+        self.fill()
+        rows = max(len(self.items()), 1)
+        row_h = max(self.tree.sizeHintForRow(0), self.metrics.font_h + 6)
+        width = (self.tree.sizeHintForColumn(0) + self.tree.sizeHintForColumn(1)
+                 + 3 * self.tree.indentation() + 40
+                 + self.tree.verticalScrollBar().sizeHint().width())
+        screen = self.combo.screen().availableGeometry()
+        width = max(self.combo.width(), 320, min(width, int(screen.width() * 0.6)))
+        self.search.ensurePolished()
+        height = (min(rows, self.MAX_ROWS) * row_h + 8 + self.search.height()
+                  + self.count_label.sizeHint().height() + 20)
+        pos = self.combo.mapToGlobal(QPoint(0, self.combo.height()))
+        if pos.y() + height > screen.bottom():
+            pos = self.combo.mapToGlobal(QPoint(0, -height))
+        pos.setX(max(screen.left(), min(pos.x(), screen.right() - width)))
+        self.setGeometry(QRect(pos, QSize(width, height)))
+        self.show()
+        self.search.setFocus()
+
+    def pick(self, item):
+        """Use the row's layer (or no layer); a group heading opens or
+        closes instead."""
+        if item is None:
+            return
+        lid = item.data(0, _LAYER_ID)
+        if lid is None:
+            item.setExpanded(not item.isExpanded())
+            return
+        self.hide()
+        self.combo.setLayer(self.layers.get(lid) if lid else None)
+
+    def eventFilter(self, obj, event):
+        if obj is self.tree.viewport():
+            if event.type() == QEvent.Type.MouseMove:
+                pos = (event.position().toPoint() if hasattr(event, "position")
+                       else event.pos())
+                item = self.tree.itemAt(pos)
+                if item is not None and item.data(0, _LAYER_ID) is not None:
+                    self.tree.setCurrentItem(item)
+            return super().eventFilter(obj, event)
+        if event.type() != QEvent.Type.KeyPress:
+            return super().eventFilter(obj, event)
+        key = event.key()
+        if key == Qt.Key.Key_Escape:
+            self.hide()
+            return True
+        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            current = self.tree.currentItem()
+            if current is None or current.data(0, _LAYER_ID) is None:
+                rows = self.layer_items()
+                current = rows[0] if rows else None
+            self.pick(current)
+            return True
+        if obj is self.search and key in (Qt.Key.Key_Down, Qt.Key.Key_PageDown):
+            self.tree.setFocus()
+            if self.tree.currentItem() is None and self.layer_items():
+                self.tree.setCurrentItem(self.layer_items()[0])
+            return True
+        if obj is self.tree:
+            rows = self.items()
+            if key == Qt.Key.Key_Up and (not rows or self.tree.currentItem() is rows[0]):
+                self.search.setFocus()
+                return True
+            text = event.text()
+            if text and text.isprintable() and not event.modifiers() & (
+                    Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier):
+                self.search.setFocus()
+                self.search.insert(text)
+                return True
+            if key == Qt.Key.Key_Backspace:
+                self.search.setFocus()
+                self.search.backspace()
+                return True
+        return super().eventFilter(obj, event)
 
 
 _SMALL_WORDS = {"a", "an", "and", "as", "at", "by", "for", "from", "in", "into",

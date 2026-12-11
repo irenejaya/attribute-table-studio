@@ -51,16 +51,20 @@ CHUNK = 2000                    # features fetched per request
 class Row:
     """One table row: its join *key*, *status* (Added ...), *decision*
     (Accepted / Rejected / Mixed / Pending, None when it cannot be reviewed),
-    the *changed* column names (table order) and the *rejected* ones."""
+    the *changed* column names (table order) and the *rejected* ones;
+    *match*: the values of a location match's columns (_match, _old_fid,
+    _new_fid)."""
 
-    __slots__ = ("key", "status", "decision", "changed", "rejected")
+    __slots__ = ("key", "status", "decision", "changed", "rejected", "match")
 
-    def __init__(self, key, status, decision=None, changed=(), rejected=()):
+    def __init__(self, key, status, decision=None, changed=(), rejected=(),
+                 match=None):
         self.key = key
         self.status = status
         self.decision = decision
         self.changed = list(changed)
         self.rejected = set(rejected)
+        self.match = match or {}
 
 
 class _Column:
@@ -126,6 +130,10 @@ def merged_field(name, new_f, old_f):
 
 
 def _measure_field(name):
+    if name in ("_old_fid", "_new_fid"):         # a location match's columns
+        return QgsField(name, _MT.LongLong, "int8")
+    if name == "_match":
+        return QgsField(name, _MT.QString, "string")
     if name in ("_vertex_count", "_parts", "_parts_changed"):
         return QgsField(name, _MT.Int, "integer")
     if name == "_geom_status":
@@ -349,6 +357,8 @@ class _RowWriter:
                 return src.attribute(idx)
             if col.kind == "prop":
                 return prop(side).get(col.name)
+            if col.kind == "match":
+                return row.match.get(col.name)
             return _extra(col.name, status, gd, side)
 
         changed = list(row.changed)

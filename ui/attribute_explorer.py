@@ -57,6 +57,7 @@ from ..core import settings
 from ..core import constraints as CON
 from ..core import compact as CP
 from ..core import keep as K
+from ..core import labels as LB
 from ..core import settings as SETTINGS
 from ..core import stats as S
 from ..core import stats_tables as ST
@@ -429,7 +430,7 @@ class ExplorerPanel(EditingMixin, BrowseMixin, QWidget):
         self._has_result = False
         self.model.set_layer(layer)
         self.header.setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
-        self.header.rebuild(self.model.fields, self.model.kinds)
+        self.header.rebuild(self.model.fields, self.model.kinds, self.model.shown)
         for logical, card in self.header.cards.items():
             card.set_state("pending", message="Calculating…")
         self.layer_combo.blockSignals(True)
@@ -738,7 +739,7 @@ class ExplorerPanel(EditingMixin, BrowseMixin, QWidget):
         self._revision += 1
         self._kept = None
         self.model.set_layer(layer)
-        self.header.rebuild(self.model.fields, self.model.kinds)
+        self.header.rebuild(self.model.fields, self.model.kinds, self.model.shown)
         self._restore_layout()
         if self.chart_host is not None:
             self.chart_host.panel.on_schema_changed()
@@ -773,6 +774,22 @@ class ExplorerPanel(EditingMixin, BrowseMixin, QWidget):
                 out.append(flt)
         return out
 
+    def _query_filters(self, filters):
+        """*filters* as the layer is asked: typed text on a field that shows
+        names (a Value Map ...) matches the names, as filters on the stored
+        values (see labels.translate)."""
+        shown = {self.model.fields[i].name(): s for i, s in self.model.shown.items()}
+        out = []
+        for flt in filters:
+            done = LB.translate(flt, shown.get(flt.field), self.case_sensitive)
+            out.extend([flt] if done is None else done)
+        return out
+
+    def _coded_numbers(self):
+        """Number columns that show names: their cards count each value."""
+        return {i for i in self.model.shown
+                if self.model.kinds[i] in F.NUMERIC and self.model.shows_names(i)}
+
     def _schedule_refresh(self, delay=None):
         if delay is None:
             delay = settings.value("explorer/filterDelayMs")
@@ -797,7 +814,8 @@ class ExplorerPanel(EditingMixin, BrowseMixin, QWidget):
             return
         self._refresh_timer.stop()
         filters = self._active_filters()
-        expr, errors = FL.combine(filters, self.case_sensitive)
+        query = self._query_filters(filters)
+        expr, errors = FL.combine(query, self.case_sensitive)
         for cell in self.header.cells.values():
             cell.set_error(errors.get(cell.name, ""))
         if errors:
@@ -835,7 +853,9 @@ class ExplorerPanel(EditingMixin, BrowseMixin, QWidget):
             restrict_key = (restrict_key, "ext", id(ext))
         self._expr = expr
         self._restrict = restrict
-        self._filters_text = [f.describe() for f in filters]
+        cells = {c.name: c for c in self.header.cells.values()}
+        self._filters_text = [f.describe(cells[f.field].name_of() if f.field in cells
+                                         else None) for f in filters]
         if self.expr_filter:
             self._filters_text.append(f"Expression: {self.expr_filter}")
 
@@ -858,7 +878,7 @@ class ExplorerPanel(EditingMixin, BrowseMixin, QWidget):
             map_spec = (ScanSpec(self.layer, expr, None)
                         if self._map_filter and restricted else None)
         fail_spec = CON.ConstraintSpec(self.layer) if scope == "failing" else None
-        self._map_filters = filters
+        self._map_filters = query
         self._spec = spec
         order = self._profile_order() if self.header.profiles_visible else []
         order = [i for i in order if i not in self.profiles]
@@ -874,16 +894,21 @@ class ExplorerPanel(EditingMixin, BrowseMixin, QWidget):
         kinds = list(self.model.kinds)
         sort = self.sort
         sort_expr = self.sort_expr
+        name = self.model.name_of(sort[0]) if sort is not None else None
+        coded = self._coded_numbers()
 
         def work(job, spec=spec, first=first, kinds=kinds, sort=sort,
-                 sort_expr=sort_expr, map_spec=map_spec, fail_spec=fail_spec):
+                 sort_expr=sort_expr, map_spec=map_spec, fail_spec=fail_spec, name=name,
+                 coded=coded):
             failing = None
             if fail_spec is not None:
                 failing = CON.failing(fail_spec, spec.source, job)
                 ids = set(failing)
                 spec.restrict = ids if spec.restrict is None else spec.restrict & ids
-            builders = [S.builder(kinds[i]) for i in first] if first else None
-            fids, _cols = scan(spec, job, first, True, sort, sort_expr, builders=builders)
+            builders = [S.builder(kinds[i], coded=i in coded) for i in first] \
+                if first else None
+            fids, _cols = scan(spec, job, first, True, sort, sort_expr, builders=builders,
+                               sort_name=name)
             index = CP.RowIndex(fids).build()    # a sorted table: rows found without sorting
             profs, retry = _finish_profiles(job, first, builders)
             map_fids = scan(map_spec, job)[0] if map_spec is not None else None
@@ -1004,12 +1029,15 @@ class ExplorerPanel(EditingMixin, BrowseMixin, QWidget):
             self._profile_queue = [i for i in queue if i not in store.columns]
             scope = self.model.fids
             source = spec.source
+            coded = self._coded_numbers()
 
-            def work(job, store=store, cols=from_store, scope=scope, source=source):
+            def work(job, store=store, cols=from_store, scope=scope, source=source,
+                     coded=coded):
                 out = {}
                 for logical in cols:
                     job.check()
-                    out[logical] = store.profile(logical, scope, _fetcher(source, logical))
+                    out[logical] = store.profile(logical, scope, _fetcher(source, logical),
+                                                 coded=logical in coded)
                 return out, [], None
 
             self.status.set_status(
@@ -1024,9 +1052,11 @@ class ExplorerPanel(EditingMixin, BrowseMixin, QWidget):
         chunk, self._profile_queue = S.take_read(queue, kinds, records, self._alone)
         keep = self._columns_to_keep(spec, chunk, kinds, records, store)
         key = self._kept_key()
+        coded = self._coded_numbers()
 
-        def work(job, spec=spec, chunk=chunk, kinds=kinds, keep=keep, key=key):
-            builders = [S.builder(kinds[i], keep=i in keep) for i in chunk]
+        def work(job, spec=spec, chunk=chunk, kinds=kinds, keep=keep, key=key, coded=coded):
+            builders = [S.builder(kinds[i], keep=i in keep, coded=i in coded)
+                        for i in chunk]
             fids, _cols = scan(spec, job, chunk, bool(keep), builders=builders,
                                raw_order=True)
             kept = {i: b.kept() for i, b in zip(chunk, builders)
@@ -1051,12 +1081,13 @@ class ExplorerPanel(EditingMixin, BrowseMixin, QWidget):
         logical, desc = self.sort
         scope_fids = self.model.fids
         spec = self._spec
+        name = self.model.name_of(logical)
 
         def work(job, store=store, scope_fids=scope_fids, logical=logical, desc=desc,
-                 spec=spec):
-            fids = store.sorted_ids(logical, scope_fids, desc)
+                 spec=spec, name=name):
+            fids = store.sorted_ids(logical, scope_fids, desc, name)
             if fids is None:                     # NaN and the like: read it sorted
-                fids, _cols = scan(spec, job, [], True, (logical, desc))
+                fids, _cols = scan(spec, job, [], True, (logical, desc), sort_name=name)
             return fids, {}, None, None, [], CP.RowIndex(fids).build()
 
         self.status.set_status("Sorting…", "busy")
@@ -1880,6 +1911,17 @@ class ExplorerPanel(EditingMixin, BrowseMixin, QWidget):
             return
         super().keyPressEvent(event)
 
+    def _add_copy_raw(self, menu, row, col):
+        """Copy Raw Value (as QGIS's attribute table) where the cell shows a
+        name for its stored value."""
+        if col not in self.model.shown:
+            return
+        raw = self.model.raw_value(row, col)
+        text = "" if F.is_null(raw) else F.cell_text(self.model.fields[col], raw)
+        act = menu.addAction(icons.native(icons.COPY), "Copy Raw Value")
+        act.setToolTip("Copy the value stored in the layer, not the name shown")
+        act.triggered.connect(lambda: QGuiApplication.clipboard().setText(text))
+
     def _context_menu(self, global_pos, row, col):
         menu = QMenu(self)
         n_sel = len(self.model.selected)
@@ -1893,6 +1935,7 @@ class ExplorerPanel(EditingMixin, BrowseMixin, QWidget):
             act.setShortcut(QKeySequence.StandardKey.Copy)
             act.triggered.connect(
                 lambda: QGuiApplication.clipboard().setText(value_text))
+            self._add_copy_raw(menu, row, col)
             if col in self.model.editable_cols:
                 menu.addAction("Set Cell to NULL").triggered.connect(
                     lambda: self.set_cell_null(row, col))
@@ -1931,14 +1974,14 @@ class ExplorerPanel(EditingMixin, BrowseMixin, QWidget):
             raw = self.model.raw_value(row, col)
             kind = self.model.kinds[col]
             act = menu.addAction(icons.native(icons.FILTER),
-                                 f"Filter {name} to This Value")
+                                 "Filter to This Value")
             act.triggered.connect(lambda: self._filter_to_value(col, raw))
             act.setEnabled(kind != F.OTHER)
-            menu.addAction(f"Hide Column {name}").triggered.connect(
+            menu.addAction("Hide Column").triggered.connect(
                 lambda: self._hide_column(col))
-            menu.addAction(icons.native(icons.SORT), f"Sort by {name}").triggered.connect(
+            menu.addAction(icons.native(icons.SORT), "Sort Ascending").triggered.connect(
                 lambda: self.sort_by(col, False))
-            act = menu.addAction(icons.native(icons.CALCULATE), f"Calculate {name}…")
+            act = menu.addAction(icons.native(icons.CALCULATE), "Calculate Field")
             act.setEnabled(self.can_calculate(name))
             act.triggered.connect(lambda: self.open_calculator(name))
             menu.addAction(icons.native(icons.FIELD_PROPS), "Field Properties…"
@@ -2206,7 +2249,7 @@ class ExplorerPanel(EditingMixin, BrowseMixin, QWidget):
         meta["Records in scope"] = prof.count
         pop = ProfileDetails(logical, fld.name(), kind, prof,
                              self.scope_description(), self.theme, self.metrics,
-                             self, meta)
+                             self, meta, self.model.shown.get(logical))
         pop.setStyleSheet(pop.styleSheet() + stylesheet(self.theme, self.metrics))
         pop.fit()
         pop.filterRequested.connect(self._on_details_filter)
@@ -2276,8 +2319,9 @@ class ExplorerPanel(EditingMixin, BrowseMixin, QWidget):
             return []
         kind = self.model.kinds[logical]
         prof = self.profiles.get(logical)
-        counts = dict(prof.frequencies) if prof is not None and kind in (
-            F.TEXT, F.OTHER) else {}
+        counts = dict(prof.frequencies) if prof is not None and (
+            kind in (F.TEXT, F.OTHER) or prof.frequencies) else {}
+        shown = self.model.shown.get(logical)
         try:
             with self._unfiltered():
                 raw = layer.uniqueValues(logical, VALUE_LIST_LIMIT)
@@ -2286,9 +2330,11 @@ class ExplorerPanel(EditingMixin, BrowseMixin, QWidget):
         values = sorted((v for v in raw if not F.is_null(v)), key=F.sort_key)
         entries = [(None, F.NULL_TEXT, prof.missing if prof is not None else None)]
         fld = self.model.fields[logical]
+        if shown is not None and shown.by_name:        # in the order of the names
+            values.sort(key=lambda v: CP.name_key(shown.text, v))
         for v in values:
             try:
-                text = fld.displayString(v)
+                text = shown.text(v) if shown is not None else fld.displayString(v)
             except Exception:
                 text = F.display_value(v)
             entries.append((v, text if text != "" else "(empty string)",

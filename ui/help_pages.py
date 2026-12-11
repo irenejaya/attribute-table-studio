@@ -536,7 +536,7 @@ PIVOT = [
 COMPARE = [
     Tab("compare_setup", "Setup",
         "Compare an OLD baseline and a NEW update of the same dataset, matched by a "
-        "unique ID.",
+        "unique ID, by location, or both.",
         [
             I("old_table_combo", "OLD layer", "The baseline version."),
             I("new_table_combo", "NEW layer", "The updated version."),
@@ -544,15 +544,22 @@ COMPARE = [
               "Geometry type, features and fields of each layer."),
             I("swap_btn", "Swap", "Swap the OLD and NEW layers.", icons.SWAP),
             I("dock_btn", "Dock", "Dock the window into QGIS, and undock it.", icons.DOCK),
+            I("match_combo", "Match",
+              "How OLD and NEW records are paired: by an ID field, by location, or by "
+              "ID first and location for the records left over."),
             I("join_field_combo", "Join field",
               "The unique ID that matches a feature in OLD with the same feature in NEW."),
+            I("match_dist_spin", "Distance",
+              "How far apart two records can be and still pair by location, in the NEW "
+              "layer's units."),
             I("column_filter_btn", "Field(s) to Compare",
               "Choose which fields are compared (all by default)."),
             I("help_btn", "Help", "Opens this window.", icons.HELP),
             I("clear_validation_btn", "Clear validation",
               "Hide the validation results.", icons.CLEAR),
             I("validate_btn", "Validate Data",
-              "Check both layers first: duplicate IDs, common fields, geometry types."),
+              "Check both layers first: duplicate IDs, common fields, geometry types; "
+              "by location, how many records pair and how many are flagged."),
             I("compare_button", "Compare OLD → NEW", "Run the comparison."),
             I("geom_compare_cb", "Compare geometry",
               "Compare the shapes too, with review points where they changed."),
@@ -569,6 +576,9 @@ COMPARE = [
         notes=[
             "Nothing is written to your layers: decisions are kept in the comparison and "
             "its exports.",
+            "By location: points pair with the nearest point within the distance, lines "
+            "and polygons with the one they share the most with. Best pairs are taken "
+            "first, and each record pairs once.",
         ],
         crops=[["old_table_combo", "dock_btn", "validation_frame"]]),
 
@@ -597,8 +607,12 @@ COMPARE = [
         notes=[
             "The comparison engine is the one of the standalone Geometry and Table "
             "Compare v1.1.",
+            "By location, three columns come first: _match (how the pair was made, and "
+            "any flag), _old_fid and _new_fid (the feature IDs). Flags: Split (one OLD became several NEW), "
+            "Merged (several OLD became one NEW) and Ambiguous (a tie; the lower "
+            "feature ID was paired).",
         ],
-        crops=[["@filter:Added", "export_btn", "@table_top"], ["rows_label"]]),
+        crops=[["@filter:Added", "export_btn"], ["@table_top"], ["rows_label"]]),
 
     Tab("compare_review", "Review",
         "Decide what to keep: accept a change (the NEW value) or reject it (the OLD "
@@ -610,12 +624,6 @@ COMPARE = [
             I("reject_btn", "Reject", "Keep the OLD values (exports write OLD).",
               icons.DELETE),
             I("reset_btn", "Reset", "Back to Pending.", icons.UNDO),
-            I("zoom_btn", "Zoom to selection",
-              "Select the rows' features in OLD and NEW, zoom to them and flash them.",
-              icons.ZOOM_SELECTED),
-            I("map_btn", "Show on map",
-              "Add the geometry added (green) and removed (red) to the map.",
-              icons.GEOM_DIFF),
             I("changed_field_legend", "Changed",
               "Changed values still pending. Click for the changed fields: how many "
               "records each one changed in; pick one to show only its changes."),
@@ -631,8 +639,48 @@ COMPARE = [
         ],
         notes=[
             "Added rows are decided as a whole; a Rejected row exports its OLD values.",
+            "By location, the review row also shows how many rows are flagged; filter "
+            "by value on _match (for example Split) to see them.",
         ],
-        crops=[["review_scope", "geom_summary_label", "@table_top"], ["review_tally"]]),
+        crops=[["review_scope", "geom_summary_label"], ["@table_top"], ["review_tally"]]),
+
+    Tab("compare_map", "Map",
+        "The map follows the table and the table follows the map. Nothing is added to "
+        "the project and your layers are not edited.",
+        [
+            I("link_btn", "Link selection",
+              "Selecting rows selects their features in the OLD and NEW layers; "
+              "selecting features on the map selects their rows. The map does not move. "
+              "On by default.", icons.LINK),
+            I("highlight_btn", "Highlight",
+              "Show the current row's features on the map: OLD outlined in blue, NEW "
+              "filled in green. On by default.", icons.FLASH),
+            I("pan_btn", "Auto pan",
+              "Pan the map to the current row's features when they are out of view.",
+              icons.PAN_SELECTED),
+            I("follow_zoom_btn", "Auto zoom",
+              "Zoom the map to the current row's features. Auto pan and Auto zoom work "
+              "one at a time, as in QGIS's form view.", icons.ZOOM_SELECTED),
+            I("prev_change_btn", "Previous change",
+              "Move to the previous Added, Deleted or Modified row shown, in the "
+              "table's order.", icons.ARROW_UP),
+            I("next_change_btn", "Next change", "Move to the next one.", icons.ARROW_DOWN),
+            I("zoom_btn", "Zoom to selection",
+              "Select the rows' features in OLD and NEW, zoom to them and flash them.",
+              icons.ZOOM_SELECTED),
+            I("map_btn", "Show on map",
+              "Add the geometry added (green) and removed (red) to the map.",
+              icons.GEOM_DIFF),
+        ],
+        notes=[
+            "The current row is the one you clicked or moved to with the arrow keys; "
+            "its highlight goes when you move to another row, close the window or "
+            "compare again.",
+            "A feature selected on the map whose row is hidden by the filters stays "
+            "hidden; the status line counts these.",
+            "The switches are remembered for the next time.",
+        ],
+        crops=[["link_btn", "map_btn", "@table_top"]]),
 ]
 
 # ============================================================================
