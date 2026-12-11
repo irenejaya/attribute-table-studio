@@ -217,7 +217,12 @@ joined or virtual field, are greyed with the reason on hover.
 <li><b>Join table</b> (beside <i>New field</i>; no editing needed) adds a
 QGIS layer join, as <i>Layer Properties › Joins</i> does. Choose the
 <b>Join layer</b> in the box, or drop a CSV, Excel, GeoPackage or shapefile
-on the window from your file manager. Under <b>Field match</b> the two fields
+on the window from your file manager. The box's list has a search box and
+shows the layers under their Layers panel groups: type part of a layer's name
+or a group's name, and each match shows its groups (<i>Planning › Zoning</i>),
+so two layers with the same name can be told apart; ↑ ↓ and Enter pick one.
+The button beside the box uses the layer selected in the Layers panel.
+Under <b>Field match</b> the two fields
 are proposed (a field name both share) and the window counts how many records
 will match before you join: values match as text (12, 12.0 and "12" are the
 same), NULL never matches, and when a join value repeats a record gets the
@@ -227,7 +232,11 @@ QGIS's default prefix (the join layer's name and _) unless you tick
 <b>Custom field name prefix</b>, as in QGIS's own window; a name the layer
 already has is left out by QGIS, and the window says so. A dropped file
 becomes a layer of the project when you press <b>OK</b>. <i>Joins on this layer</i> lists the joins, each
-with Remove.</li>
+with Remove. As in <i>Layer Properties › Joins</i>, nothing changes until
+<b>OK</b>: Remove marks a join (struck through, with <i>Undo</i> to keep it);
+<b>OK</b> removes the marked joins and adds the new join, if a join layer is
+chosen (choose <i>No layer</i> in the box to only remove); <b>Cancel</b>
+leaves the layer as it was.</li>
 <li>Closing the explorer while the layer has unsaved edits asks: save and
 close, close and keep the layer's edits, or cancel. Nothing is discarded
 without asking.</li>

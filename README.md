@@ -282,14 +282,21 @@ attribute table and every other QGIS tool.
 - **Join table** (beside *New field*, no editing needed) adds a QGIS layer
   join, as *Layer Properties › Joins* does. Choose the *Join layer* in the
   box (or drop a CSV, Excel, GeoPackage or shapefile on the window from your
-  file manager); under *Field match* the two fields are proposed and the
+  file manager). The box's list has a search box and shows the layers under
+  their Layers panel groups; a search matches a layer's name or a group's,
+  and each match shows its groups (*Planning › Zoning*), so two layers with
+  the same name can be told apart. The button beside the box uses the layer
+  selected in the Layers panel. Under *Field match* the two fields are proposed and the
   window counts the records that will match before you join (values match as
   text, NULL never matches, a repeated join value gives the last matching
   row). Tick the fields to add (none at first; a filter box narrows the list,
   *All* / *None* tick the fields shown); the names get QGIS's default prefix unless
   *Custom field name prefix* is ticked, as in QGIS's own window. Names the
   layer already has are flagged, since QGIS leaves them out. *Joins on this
-  layer* lists the joins with Remove.
+  layer* lists the joins with Remove. As in *Layer Properties › Joins*,
+  nothing changes until **OK**: Remove marks a join (struck through, with
+  *Undo*), OK removes the marked joins and adds the new one, if a join layer
+  is chosen, and **Cancel** leaves the layer as it was.
 
   ![Join table](docs/screenshots/dark_join_table.png)
 - **Advanced Filter (Expression)** is edited in place, as in QGIS's attribute

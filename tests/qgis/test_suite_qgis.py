@@ -1417,14 +1417,16 @@ class SuiteTests(unittest.TestCase):
         self.assertIn(bar.join_btn, bar.groups[5])
         self.assertTrue(bar.join_btn.isEnabled())
         dlg = EJ.JoinTableDialog(panel)
-        self.assertFalse(dlg.join_btn.isEnabled())
+        # nothing chosen, nothing to change: OK just closes
+        self.assertTrue(dlg.ok_btn.isEnabled())
+        self.assertEqual(dlg.ok_btn.toolTip(), "Close (nothing to change)")
         # OK is a plain text button like Cancel: no icon, not blue, same size
-        self.assertTrue(dlg.join_btn.icon().isNull())
-        self.assertEqual(dlg.join_btn.text().strip(), "OK")
-        self.assertEqual(dlg.join_btn.objectName(), dlg.cancel_btn.objectName())
+        self.assertTrue(dlg.ok_btn.icon().isNull())
+        self.assertEqual(dlg.ok_btn.text().strip(), "OK")
+        self.assertEqual(dlg.ok_btn.objectName(), dlg.cancel_btn.objectName())
         dlg.show()
         H.settle(0.1)
-        self.assertEqual(dlg.join_btn.size(), dlg.cancel_btn.size())
+        self.assertEqual(dlg.ok_btn.size(), dlg.cancel_btn.size())
         self.assertEqual(dlg.chosen_fields(), [])
         # dragged from the Layers panel
         tree = QgsLayerTreeModel(QgsProject.instance().layerTreeRoot())
@@ -1437,8 +1439,8 @@ class SuiteTests(unittest.TestCase):
         # no field is ticked at first, so OK waits for one
         self.assertEqual([it.text() for it in dlg._field_items()], ["ZONE_NAME", "MAX_HEIGHT"])
         self.assertEqual(dlg.chosen_fields(), [])
-        self.assertFalse(dlg.join_btn.isEnabled())
-        self.assertIn("Tick at least one field", dlg.join_btn.toolTip())
+        self.assertFalse(dlg.ok_btn.isEnabled())
+        self.assertIn("Tick at least one field", dlg.ok_btn.toolTip())
         # the filter box shows the matching fields; All / None act on those
         head = dlg.field_search.parentWidget()
         x = [w.mapTo(head, QPoint(0, 0)).x() for w in
@@ -1492,8 +1494,8 @@ class SuiteTests(unittest.TestCase):
         self.assertEqual(dlg.prefix(), "Z_")
         dlg.field_list.item(1).setCheckState(Qt.CheckState.Unchecked)
         self.assertEqual(dlg.chosen_fields(), ["ZONE_NAME"])
-        self.assertTrue(dlg.join_btn.isEnabled())
-        self.assertTrue(dlg.add_join())
+        self.assertTrue(dlg.ok_btn.isEnabled())
+        self.assertTrue(dlg.apply())
         self.assertTrue(H.wait_for(lambda: idle(panel)))
         names = [f.name() for f in base.fields()]
         self.assertEqual(names[-1], "Z_ZONE_NAME")
@@ -1503,14 +1505,18 @@ class SuiteTests(unittest.TestCase):
         # QGIS gives a repeated code the last matching row
         f3 = next(f for f in base.getFeatures() if f["ZONE_CODE"] == 3)
         self.assertEqual(f3["Z_ZONE_NAME"], "High density")
-        # listed with Remove; removing takes the column away
+        # listed with Remove; the removal waits for OK, which takes the
+        # column away
         dlg2 = EJ.JoinTableDialog(panel)
         self.assertEqual(dlg2.joins_layout.count(), 1)
         dlg2.remove_join(zones.id(), "Zones")
+        self.assertIn("Z_ZONE_NAME", [f.name() for f in base.fields()])
+        self.assertTrue(dlg2.ok_btn.isEnabled())
+        self.assertTrue(dlg2.apply())
         self.assertTrue(H.wait_for(lambda: idle(panel)))
         self.assertNotIn("Z_ZONE_NAME", [f.name() for f in base.fields()])
         self.assertEqual(len(base.vectorJoins()), 0)
-        dlg2.reject()
+        self.assertIn("Removed the join to Zones", panel.status.message.fullText())
 
         # a CSV dropped from the file manager joins once OK is pressed;
         # cancelled, it never reaches the project
@@ -1534,9 +1540,9 @@ class SuiteTests(unittest.TestCase):
         dlg4 = EJ.JoinTableDialog(panel)
         csv_layer = dlg4.accept_mime(mime)
         self.assertTrue(H.wait_for(lambda: dlg4.counts is not None, 20))
-        self.assertFalse(dlg4.add_join())               # nothing ticked yet
+        self.assertFalse(dlg4.apply())                  # nothing ticked yet
         dlg4.all_link.click()
-        self.assertTrue(dlg4.add_join())
+        self.assertTrue(dlg4.apply())
         self.assertIsNotNone(QgsProject.instance().mapLayer(csv_layer.id()))
         self.assertIn("zone_heights_HEIGHT_LIMIT", [f.name() for f in base.fields()])
         # this layer itself cannot be the join layer
@@ -1548,6 +1554,211 @@ class SuiteTests(unittest.TestCase):
         base.removeJoin(csv_layer.id())
         panel.close()
         H.settle(0.1)
+
+    def test_13o2_join_removals_wait_for_ok_and_layer_picker(self):
+        from qgis.core import QgsVectorLayerJoinInfo
+        from qgis.PyQt.QtCore import QMimeData, QUrl
+        from qgis.PyQt.QtTest import QTest
+        from qgis.PyQt.QtWidgets import QToolButton
+        from attribute_table_studio.ui import explorer_join as EJ
+        project = QgsProject.instance()
+        root = project.layerTreeRoot()
+        base = H.demo_layer(n=120, name="Picker parcels")
+
+        def table(name):
+            return QgsVectorLayer("None?field=ZONE_CODE:string(5)"
+                                  "&field=ZONE_NAME:string(30)", name, "memory")
+        # two tables of the same name in different groups, one in a subgroup
+        zones_a, zones_b, wards = table("Zones"), table("Zones"), table("Wards")
+        planning = root.addGroup("Planning")
+        zoning = planning.addGroup("Zoning 2026")
+        archive = root.addGroup("Archive")
+        for lyr, group in ((zones_a, zoning), (wards, planning), (zones_b, archive)):
+            project.addMapLayer(lyr, False)
+            group.addLayer(lyr)
+
+        def join(lyr):
+            info = QgsVectorLayerJoinInfo()
+            info.setJoinLayer(lyr)
+            info.setJoinFieldName("ZONE_CODE")
+            info.setTargetFieldName("ZONE_CODE")
+            info.setUsingMemoryCache(True)
+            self.assertTrue(base.addJoin(info))
+        join(zones_a)
+        join(wards)
+        panel = self.plugin.open_explorer(base)
+        self.assertTrue(H.wait_for(lambda: idle(panel)))
+        names = lambda: [f.name() for f in base.fields()]
+
+        # the cross marks a join; it goes only with OK
+        dlg = EJ.JoinTableDialog(panel)
+        dlg.show()
+        H.settle(0.1)
+        self.assertEqual(dlg.ok_btn.toolTip(), "Close (nothing to change)")
+        dlg.remove_join(zones_a.id(), "Zones")
+        self.assertIn("Zones_ZONE_NAME", names())
+        self.assertEqual(len(base.vectorJoins()), 2)
+        row = dlg.joins_layout.itemAt(0).widget()
+        self.assertIn("Undo", [b.text() for b in row.findChildren(QToolButton)])
+        self.assertTrue(any(lbl.font().strikeOut() for lbl in row.findChildren(QLabel)))
+        self.assertIn("Removed when you press OK",
+                      [getattr(lbl, "fullText", lbl.text)() for lbl in row.findChildren(QLabel)])
+        self.assertTrue(dlg.ok_btn.isEnabled())
+        self.assertEqual(dlg.ok_btn.toolTip(), "Remove the join marked and close")
+        # its fields are no longer offered as the match field
+        offered = [dlg.target_combo.itemData(i) for i in range(dlg.target_combo.count())]
+        self.assertNotIn("Zones_ZONE_NAME", offered)
+        self.assertIn("Wards_ZONE_NAME", offered)
+        # Undo keeps it
+        dlg.keep_join(zones_a.id())
+        self.assertEqual(dlg.ok_btn.toolTip(), "Close (nothing to change)")
+        self.assertIn("Zones_ZONE_NAME", [dlg.target_combo.itemData(i)
+                                          for i in range(dlg.target_combo.count())])
+        # Cancel leaves the layer as it was
+        dlg.remove_join(zones_a.id(), "Zones")
+        dlg.remove_join(wards.id(), "Wards")
+        self.assertEqual(dlg.ok_btn.toolTip(), "Remove the joins marked and close")
+        dlg.cancel_btn.click()
+        self.assertEqual(len(base.vectorJoins()), 2)
+        self.assertIn("Wards_ZONE_NAME", names())
+        # every join marked, then OK: it removes them and closes
+        dlg = EJ.JoinTableDialog(panel)
+        dlg.show()
+        dlg.remove_join(zones_a.id(), "Zones")
+        dlg.remove_join(wards.id(), "Wards")
+        self.assertTrue(dlg.ok_btn.isEnabled())
+        dlg.ok_btn.click()
+        self.assertFalse(dlg.isVisible())
+        self.assertTrue(H.wait_for(lambda: idle(panel)))
+        self.assertEqual(len(base.vectorJoins()), 0)
+        self.assertNotIn("Zones_ZONE_NAME", names())
+        self.assertIn("Removed the join to Zones, Wards", panel.status.message.fullText())
+
+        # joining a layer again while its old join is marked: the names it
+        # frees are no clash, and one OK does both
+        join(zones_a)
+        dlg = EJ.JoinTableDialog(panel)
+        dlg.remove_join(zones_a.id(), "Zones")
+        dlg.set_join_layer(zones_a)
+        dlg.all_link.click()
+        self.assertTrue(dlg.clash_label.isHidden())
+        self.assertTrue(dlg.ok_btn.isEnabled())
+        self.assertEqual(dlg.ok_btn.toolTip(), "Add the join and remove the joins marked")
+        self.assertTrue(dlg.apply())
+        self.assertEqual(len(base.vectorJoins()), 1)
+        self.assertIn("Zones_ZONE_NAME", names())
+        # a new join only half set up keeps OK greyed out, saying how to
+        # remove the marked joins alone
+        dlg = EJ.JoinTableDialog(panel)
+        dlg.show()
+        H.settle(0.1)
+        dlg.remove_join(zones_a.id(), "Zones")
+        dlg.set_join_layer(wards)
+        self.assertFalse(dlg.ok_btn.isEnabled())
+        self.assertIn("No layer", dlg.ok_btn.toolTip())
+
+        # the layer box: a search box over the Layers panel's groups
+        combo = dlg.layer_combo
+        popup = combo.popup
+        combo.showPopup()
+        self.assertTrue(popup.isVisible())
+        self.assertEqual(popup.search.placeholderText(), "Search layers and groups")
+        items = popup.items()
+        self.assertEqual(items[0].text(0), "No layer")      # a layer is chosen
+        text = lambda it: it.text(0)
+        parent = lambda it: it.parent().text(0) if it.parent() else None
+        heads = [text(it) for it in items if it.data(0, EJ.W._LAYER_ID) is None]
+        self.assertLess(heads.index("Planning"), heads.index("Archive"))   # panel order
+        rows = [(text(it), parent(it)) for it in popup.layer_items()]
+        self.assertIn(("Zones", "Zoning 2026"), rows)
+        self.assertIn(("Wards", "Planning"), rows)
+        self.assertIn(("Zones", "Archive"), rows)
+        self.assertNotIn("Picker parcels", [r[0] for r in rows])   # not itself
+        self.assertIs(popup.tree.currentItem(), popup.item_for(wards))
+        total = popup.total
+        self.assertEqual(popup.count_label.text(), f"{total:,} layers")
+        # a group name finds its layers; each match shows its groups
+        popup.search.setText("zoning")
+        rows = [(it.text(0), it.text(1)) for it in popup.layer_items()]
+        self.assertEqual(rows, [("Zones", "Planning \u203a Zoning 2026")])
+        self.assertEqual(popup.count_label.text(), f"1 of {total:,} layers")
+        popup.search.setText("zones")
+        mine = (zones_a.id(), zones_b.id())
+        rows = [(it.text(0), it.text(1)) for it in popup.layer_items()
+                if it.data(0, EJ.W._LAYER_ID) in mine]
+        self.assertEqual(rows, [("Zones", "Planning \u203a Zoning 2026"),
+                                ("Zones", "Archive")])
+        # Down, Down, Enter picks the second match
+        popup.search.setText("planning")
+        self.assertEqual([it.text(0) for it in popup.layer_items()], ["Zones", "Wards"])
+        QTest.keyClick(popup.search, Qt.Key.Key_Down)
+        QTest.keyClick(popup.tree, Qt.Key.Key_Down)
+        QTest.keyClick(popup.tree, Qt.Key.Key_Return)
+        self.assertFalse(popup.isVisible())
+        self.assertIs(combo.currentLayer(), wards)
+        self.assertIs(dlg.join_layer(), wards)
+        # typing in the list goes to the search; Enter takes the first match
+        combo.showPopup()
+        popup.tree.setFocus()
+        QTest.keyClicks(popup.tree, "archive")
+        self.assertEqual(popup.search.text(), "archive")
+        QTest.keyClick(popup.search, Qt.Key.Key_Return)
+        self.assertIs(combo.currentLayer(), zones_b)
+        # Escape closes without a change; a group heading only opens / closes
+        combo.showPopup()
+        heading = next(it for it in popup.items() if it.text(0) == "Archive")
+        popup.pick(heading)
+        self.assertFalse(heading.isExpanded())
+        self.assertTrue(popup.isVisible())
+        QTest.keyClick(popup.search, Qt.Key.Key_Escape)
+        self.assertFalse(popup.isVisible())
+        self.assertIs(combo.currentLayer(), zones_b)
+        # No layer: back to only removing the marked join
+        combo.showPopup()
+        popup.pick(popup.items()[0])
+        self.assertIsNone(combo.currentLayer())
+        self.assertTrue(dlg.ok_btn.isEnabled())
+        # a dropped file stands under Not in the project yet
+        path = os.path.join(OUT, "picker_zones.csv")
+        with open(path, "w", encoding="utf-8", newline="") as fh:
+            fh.write("ZONE_CODE,LIMIT\n1,9\n")
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(path)])
+        csv_layer = dlg.accept_mime(mime)
+        combo.showPopup()
+        item = popup.item_for(csv_layer)
+        self.assertEqual(item.parent().text(0), "Not in the project yet")
+        self.assertTrue(item.parent().font(0).italic())
+        popup.search.setText("picker_zones")
+        self.assertEqual([it.text(1) for it in popup.layer_items()], ["Not in the project yet"])
+        QTest.keyClick(popup.search, Qt.Key.Key_Escape)
+
+        # the button beside the box uses the layer selected in the Layers panel
+        btn = dlg.active_btn
+        self.iface.setActiveLayer(zones_b)
+        self.assertTrue(btn.isEnabled())
+        self.assertIn("'Zones'", btn.toolTip())
+        btn.click()
+        self.assertIs(dlg.join_layer(), zones_b)
+        self.assertFalse(btn.isEnabled())
+        self.assertIn("already the join layer", btn.toolTip())
+        self.iface.setActiveLayer(base)
+        self.assertFalse(btn.isEnabled())
+        self.assertIn("cannot be joined to itself", btn.toolTip())
+        self.iface.setActiveLayer(None)
+        self.assertIn("Select a layer", btn.toolTip())
+        dlg.reject()
+        self.iface.setActiveLayer(wards)        # no longer heard by the closed window
+        self.assertEqual(len(base.vectorJoins()), 1)
+
+        base.removeJoin(zones_a.id())
+        panel.close()
+        H.settle(0.1)
+        for lyr in (zones_a, zones_b, wards, base):
+            project.removeMapLayer(lyr.id())
+        for group in (planning, archive):
+            root.removeChildNode(group)
+        self.iface.setActiveLayer(None)
 
     def test_13p_column_select_and_field_properties(self):
         from qgis.core import QgsFieldConstraints
