@@ -49,6 +49,12 @@ Docked under the map, the tabs on top of the panel:
 - **Editing**: a pencil before the icon while the layer is being edited,
   with the unsaved-edits mark when it has unsaved edits, as the Layers panel
   shows (Sample roads in the mock-up).
+- **The close button** is a thin grey cross, not the style's red square. It
+  brightens on a rounded grey square when the pointer is over it.
+- **Spacing**: the cross is as far from the tab's right edge as the icon is
+  from its left edge (10 px), with a clear gap after the name (18 px). The
+  plugin lays out the tab's contents itself, so every tab has the same
+  spacing whatever the style.
 - **The current tab** is bold, on the table's background, with an accent
   line along its top.
 - **Click** shows that layer's table; **middle-click** or the close button
