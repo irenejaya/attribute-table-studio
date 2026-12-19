@@ -356,7 +356,7 @@ class SuiteTests(unittest.TestCase):
         H.settle(0.2)
         self.assertTrue(host.is_docked)
         docks = self.iface.mainWindow().findChildren(QgsDockWidget)
-        self.assertTrue(any(d.widget() is panel for d in docks))
+        self.assertTrue(any(d.isAncestorOf(panel) for d in docks))   # in its tabbed window
         self.assertEqual(len(panel.model.fids), n)
         self.assertTrue(panel.dock_btn.isChecked())
         panel.dock_btn.click()

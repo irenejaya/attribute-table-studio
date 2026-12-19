@@ -40,7 +40,7 @@ from attribute_table_studio.core import pivot as P  # noqa: E402
 from attribute_table_studio.core.compat import SELECT_SET  # noqa: E402
 from attribute_table_studio.ui import explorer_edit as E  # noqa: E402
 from attribute_table_studio.ui.help_pages import PAGES  # noqa: E402
-from sample_data import sample_parcels, sample_update  # noqa: E402
+from sample_data import sample_parcels, sample_tab_layers, sample_update  # noqa: E402
 
 E.ASK = lambda parent, title, text, choices, default=None, icon="question": \
     default or choices[0][0]
@@ -309,8 +309,49 @@ def logical(panel, name):
     return panel.layer.fields().indexOf(name)
 
 
+def explorer_tabs(panel):
+    """The Explorer window's tab row (ExplorerTabs) that holds *panel*."""
+    w = panel.parentWidget()
+    while w is not None and not getattr(w, "is_explorer_tabs", False):
+        w = w.parentWidget()
+    return w
+
+
+def tab_special(panel, win, head, arg):
+    """The tab row: a tab, its pencil, its icon and name, its cross, +."""
+    from attribute_table_studio.ui import explorer_tabs as T
+    tabs = explorer_tabs(panel)
+    bar = tabs.bar
+    if head == "row":                    # the tabs and +
+        left = widget_rect(win, bar)
+        add = widget_rect(win, tabs.add_btn)
+        return QRect(left.left(), left.top(), add.right() - left.left() + 1,
+                     max(left.height(), add.height()))
+    if head == "add":
+        return widget_rect(win, tabs.add_btn)
+    index = int(arg)
+    if head == "tab":
+        r = bar.tabRect(index)
+        return QRect(bar.mapTo(win, r.topLeft()), r.size())
+    label = bar.tabButton(index, bar.ButtonPosition.LeftSide)
+    origin = label.mapTo(win, QPoint(0, 0))
+    icon = label.ICON
+    y = origin.y() + (label.height() - icon) // 2
+    if head == "pencil":
+        return QRect(origin.x() + T.EDGE_LEFT, y, icon, icon)
+    if head == "tabicon":                # the layer icon and the name
+        x = origin.x() + T.EDGE_LEFT + (icon + T.GAP if label.pencil is not None else 0)
+        return QRect(x, origin.y(), origin.x() + label.width() - x, label.height())
+    if head == "close":
+        holder = bar.tabButton(index, bar.ButtonPosition.RightSide)
+        return widget_rect(win, holder.findChild(T._TabClose))
+    return None
+
+
 def explorer_special(panel, win, name):
     head, _sep, arg = name.partition(":")
+    if head in ("row", "add", "tab", "pencil", "tabicon", "close"):
+        return tab_special(panel, win, head, arg)
     h = panel.header
     if head == "card":
         return widget_rect(win, h.cards[logical(panel, arg)])
@@ -373,6 +414,21 @@ def explorer_pictures(plugin, layer):
     tabs = {t.key: t for t in PAGES["explorer"]}
 
     render(tabs["explorer_overview"], panel, explorer_special)
+
+    # tabs: three more made-up layers in the same window, one being edited
+    extra = sample_tab_layers()
+    for lyr in extra:
+        plugin.open_explorer(lyr)
+    extra[0].startEditing()
+    extra[0].changeAttributeValue(next(extra[0].getFeatures()).id(), 3, 3)
+    plugin.open_explorer(layer)                  # the parcels' tab shown again
+    H.wait_for(lambda: idle(panel), 60)
+    H.settle(0.6)
+    render(tabs["explorer_tabs"], panel, explorer_special)
+    from qgis.core import QgsProject
+    extra[0].rollBack()
+    QgsProject.instance().removeMapLayers([lyr.id() for lyr in extra])   # closes their tabs
+    H.settle(0.3)
 
     # statistics: a few columns side by side, one frozen
     for name in ("fid", "OWNER_TYPE", "LAND_VALUE", "HERITAGE", "STOREYS", "YEAR_BUILT"):

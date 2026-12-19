@@ -6,8 +6,8 @@
 
 from qgis.PyQt.QtCore import Qt
 from qgis.PyQt.QtWidgets import (
-    QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QGroupBox, QHBoxLayout,
-    QLabel, QSpinBox, QVBoxLayout,
+    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QGroupBox,
+    QHBoxLayout, QLabel, QSpinBox, QVBoxLayout,
 )
 
 from ..core import settings
@@ -57,6 +57,16 @@ class SettingsDialog(QDialog):
         # ---- explorer ----
         exp = QGroupBox("Attribute Explorer")
         ef = QFormLayout(exp)
+        self.open_in = QComboBox()
+        self.open_in.addItem("A tab in one window", "tab")
+        self.open_in.addItem("Its own window", "window")
+        self.open_in.setFixedHeight(m.control_h)
+        self.open_in.setToolTip(
+            "A tab: each layer's table opens in a tab of the Explorer window used "
+            "last, one tab per layer.\nIts own window: each layer's table opens in a "
+            "window of its own, as before version 1.6.\nExplorer windows already open "
+            "stay as they are.")
+        ef.addRow("Open each layer's table in", self.open_in)
         self.summary_cb = QCheckBox("Show column statistics when opening")
         ef.addRow(self.summary_cb)
         self.delay = QSpinBox()
@@ -141,6 +151,7 @@ class SettingsDialog(QDialog):
         get = (lambda k: settings.DEFAULTS[k]) if defaults else settings.value
         for key, cb in self.dock.items():
             cb.setChecked(get(f"{key}/openDocked"))
+        self.open_in.setCurrentIndex(max(0, self.open_in.findData(get("explorer/openIn"))))
         self.summary_cb.setChecked(get("explorer/summaryVisible"))
         self.delay.setValue(get("explorer/filterDelayMs"))
         self.quick_cb.setChecked(get("explorer/quickUpdateOnEdit"))
@@ -155,6 +166,7 @@ class SettingsDialog(QDialog):
     def _save(self):
         for key, cb in self.dock.items():
             settings.set_value(f"{key}/openDocked", cb.isChecked())
+        settings.set_value("explorer/openIn", self.open_in.currentData())
         settings.set_value("explorer/summaryVisible", self.summary_cb.isChecked())
         settings.set_value("explorer/filterDelayMs", self.delay.value())
         settings.set_value("explorer/quickUpdateOnEdit", self.quick_cb.isChecked())

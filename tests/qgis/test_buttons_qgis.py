@@ -32,7 +32,7 @@ from qgis.PyQt import sip  # noqa: E402
 from qgis.PyQt.QtCore import QPoint, QTimer  # noqa: E402
 from qgis.PyQt.QtWidgets import (QAbstractButton, QApplication, QDialog,  # noqa: E402
                                  QMenu, QMessageBox, QToolButton)
-from qgis.core import QgsFeatureRequest  # noqa: E402
+from qgis.core import QgsFeatureRequest, QgsProject  # noqa: E402
 
 from attribute_table_studio import classFactory  # noqa: E402
 from attribute_table_studio.core import settings  # noqa: E402
@@ -143,6 +143,7 @@ class Exec:
         self.menus = []
         self.pick = None
         self.picked = None
+        self.picked_enabled = False          # read now: a command may delete its menu
 
     def __enter__(self):
         def fake(menu, *args, **kwargs):
@@ -152,6 +153,7 @@ class Exec:
                 if label == self.pick:
                     QMenu.exec = self.real          # nested menus open for real
                     self.picked = act
+                    self.picked_enabled = act.isEnabled()
                     if act.isEnabled():
                         act.trigger()
                     return act
@@ -279,7 +281,7 @@ class Sweep(unittest.TestCase):
                 open_menu()
                 settle()
             self.check(f"menu > {text}")
-            if ex.picked is not None and ex.picked.isEnabled():
+            if ex.picked is not None and ex.picked_enabled:
                 self.done.append(f"menu > {text}")
             self.close_windows(keep)
         reset()
@@ -452,6 +454,45 @@ class ExplorerButtons(Sweep):
             self.sweep(root, lambda: (root(), settle_panel(self.explorer())), skip=("Dock",),
                        settle=lambda: H.settle(0.3))
         self.assertGreater(len(self.done), 10, self.done)
+
+    def test_07_tab_row_and_menu(self):
+        """With a second table open as a tab: every button of the tab row
+        (the crosses, +) and every command of a tab's right-click menu."""
+        other = H.demo_layer(n=40, seed=7, name=f"Button bores {self.id()[-10:]}")
+
+        def reset():
+            mine = self.plugin.explorers.get(self.layer.id())
+            tab = self.plugin.explorers.get(other.id())
+            if tab is not None and (mine is None or tab.host is not mine.host):
+                tab.close()                          # moved or alone: back together
+            self.explorer()
+            self.plugin.open_explorer(self.layer)    # its window used last
+            self.plugin.open_explorer(other)         # a tab in the same window
+            self.plugin.open_explorer(self.layer)    # its tab shown
+            settle_panel(self.explorer())
+
+        def tabs():
+            w = self.explorer().parentWidget()
+            while not getattr(w, "is_explorer_tabs", False):
+                w = w.parentWidget()
+            return w
+
+        def tab_menu():
+            t = tabs()
+            i = t.index_of(self.explorer())
+            t._show_menu(i, t.bar.mapToGlobal(t.bar.tabRect(i).center()))
+
+        self.sweep(lambda: tabs().row, reset, settle=lambda: settle_panel(self.explorer()))
+        labels = self.sweep_exec_menu(tab_menu, reset,
+                                      settle=lambda: settle_panel(self.explorer()))
+        self.assertEqual(labels, ["Close", "Close Others", "Close All", "Move to New Window"])
+        for name in ("Close tab", "Open another layer", "menu > Close Others",
+                     "menu > Move to New Window"):
+            self.assertTrue(any(name in d for d in self.done), (name, self.done))
+        tab = self.plugin.explorers.get(other.id())
+        if tab is not None:
+            tab.close()
+        QgsProject.instance().removeMapLayer(other.id())
 
     # ------------------------------------------------------------------
     # what the editing buttons do (as QGIS's attribute table)

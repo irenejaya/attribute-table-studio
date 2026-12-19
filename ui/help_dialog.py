@@ -33,8 +33,10 @@ EXPLORER_HELP = """
 column. It opens read-only; <b>Edit</b> starts editing the layer. Open it
 from the toolbar, the plugin menu, a layer's right-click menu (<i>Open in
 Attribute Explorer</i>) or the shortcut (default <b>Ctrl+Alt+T</b> when it
-is free). Each layer has its own explorer; opening it again brings that
-window to the front. <b>Layer</b> switches the explorer to another layer;
+is free). A layer's table opens in a tab of the Explorer window used last,
+one tab per layer; opening it again shows its tab (see <i>Tabs</i> below).
+<b>Layer</b> switches the tab to another layer (a layer that has a tab goes
+to its tab);
 the refresh icon beside it loads the layer selected in the Layers panel
 (greyed out when that layer is already shown or is not a vector layer or
 table). The number beside them is the layer's record count, followed in
@@ -312,6 +314,39 @@ invert the selection, <b>Ctrl+Shift+A</b> deselect, <b>Ctrl+J</b> /
 <b>Ctrl+L</b> delete field, <b>Ctrl+I</b> field calculator. Docked, Ctrl+J,
 Ctrl+P and Ctrl+Shift+A are QGIS's main window's, as with QGIS's docked
 table.</p>
+<h4>Tabs</h4>
+<p>Several layers' tables share one Explorer window, one tab per layer, as in
+ArcGIS Pro's attribute table. Each tab is a whole explorer: its filters,
+sort, selection, view and edit session stay with it while another tab is
+shown. A new table opens in a new tab at the end of the Explorer window used
+last.</p>
+<ul>
+<li>A tab shows the layer's icon and name, a pencil while the layer is being
+edited (yellow, or orange with unsaved edits) and a close cross. Hover it for the full name, the layer's groups and its record
+count.</li>
+<li>Click a tab to show it; middle-click it or click its cross to close it;
+drag it along the row to change the order.</li>
+<li>Right-click a tab: <i>Close</i>, <i>Close Others</i>, <i>Close All</i>,
+<i>Move to New Window</i> (the tab, with its filters, sort and edits, in a
+window of its own).</li>
+<li><b>+</b> after the last tab opens the layer list: type to search the
+layers and their groups, then click one (or press <b>Enter</b>) to open its
+table in a new tab of this window.</li>
+<li><b>Ctrl+PageDown</b> / <b>Ctrl+PageUp</b> show the next / previous tab
+and <b>Ctrl+F4</b> closes the tab. In the Explorer's own window
+<b>Ctrl+Tab</b> / <b>Ctrl+Shift+Tab</b> switch tabs too; docked they stay
+QGIS's (<i>Toggle Panel Visibility</i>, <i>Toggle Map Only</i>).
+<b>Ctrl+W</b> stays <i>New field</i>.</li>
+<li>Closing a tab with unsaved edits asks first (<i>Save and close</i>,
+<i>Close and keep layer edits</i>, <i>Cancel</i>); closing the window,
+<i>Close Others</i> or <i>Close All</i> asks once and lists the layers with
+unsaved edits.</li>
+<li>Docked, the whole window is one panel with its tabs on top. A layer
+removed from the project closes its tab; the last tab closing closes the
+window.</li>
+<li><i>Settings › Open each layer's table in</i>: <i>A tab in one window</i>
+(the default) or <i>Its own window</i>, as before version 1.6.</li>
+</ul>
 <h4>Find and Replace</h4>
 <p>The magnifier left of the map filter, or <b>Ctrl+F</b>, opens the find
 bar at the top right of the rows; <b>Ctrl+H</b> (or its chevron) adds the

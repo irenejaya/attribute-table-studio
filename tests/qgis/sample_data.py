@@ -131,3 +131,40 @@ def sample_update(base, seed=5, name="Sample parcels (updated)"):
     layer.commitChanges()
     QgsProject.instance().addMapLayer(layer)
     return layer
+
+
+def sample_tab_layers(seed=19):
+    """Made-up roads (lines), bores (points) and bore readings (no geometry),
+    added to the project: more tabs for the Explorer pictures."""
+    rnd = random.Random(seed)
+    specs = (("LineString?crs=EPSG:3857&field=ROAD_ID:string(8)&field=ROAD_NAME:string(30)"
+              "&field=CLASS:string(12)&field=LANES:integer", "Sample roads", 420),
+             ("Point?crs=EPSG:3857&field=BORE_ID:string(8)&field=DEPTH_M:double(8,1)"
+              "&field=STATUS:string(12)", "Sample bores", 260),
+             ("None?field=READING_ID:integer&field=BORE_ID:string(8)&field=LEVEL_M:double(8,2)",
+              "Bore readings", 5200))
+    out = []
+    for uri, name, n in specs:
+        layer = QgsVectorLayer(uri, name, "memory")
+        feats = []
+        for i in range(n):
+            f = QgsFeature(layer.fields())
+            if name == "Sample roads":
+                x = 19000 + i * 60
+                f.setGeometry(QgsGeometry.fromPolylineXY(
+                    [QgsPointXY(x, 19000), QgsPointXY(x, 19900)]))
+                f.setAttributes([f"R-{4100 + i}", rnd.choice(["Wattle Street", "Banksia Road"]),
+                                 rnd.choice(["Local", "Collector"]), rnd.choice([1, 2, 4])])
+            elif name == "Sample bores":
+                f.setGeometry(QgsGeometry.fromPointXY(
+                    QgsPointXY(rnd.uniform(19000, 22000), rnd.uniform(19000, 21000))))
+                f.setAttributes([f"B-{700 + i}", round(rnd.uniform(8, 120), 1),
+                                 rnd.choice(["Active", "Capped"])])
+            else:
+                f.setAttributes([i + 1, f"B-{700 + rnd.randint(0, 259)}",
+                                 round(rnd.uniform(2, 40), 2)])
+            feats.append(f)
+        layer.dataProvider().addFeatures(feats)
+        QgsProject.instance().addMapLayer(layer)
+        out.append(layer)
+    return out

@@ -45,7 +45,7 @@ E.ASK = lambda parent, title, text, choices, default=None, icon="question": \
 E.ASK_CHECK = lambda parent, title, text, choices, check_text, default=None, icon="question": \
     (default or choices[-1][0], False)
 
-from sample_data import sample_parcels, sample_update  # noqa: E402,F401
+from sample_data import sample_parcels, sample_tab_layers, sample_update  # noqa: E402,F401
 
 
 # ----------------------------------------------------------------------------
@@ -99,6 +99,20 @@ filt(ex, "LAND_USE", F.TEXT, "eq", "Residential")
 ex.refresh()
 wait_profiles(ex)
 save(win, "explorer")
+
+if THEME == "dark":
+    # tabs: three more made-up layers in the same window, the roads being edited
+    extra = sample_tab_layers()
+    for lyr in extra:
+        plugin.open_explorer(lyr)
+    extra[0].startEditing()
+    extra[0].changeAttributeValue(next(extra[0].getFeatures()).id(), 3, 3)
+    plugin.open_explorer(layer)                  # the parcels' tab shown again
+    wait_profiles(ex)
+    save(win, "tabs")
+    extra[0].rollBack()
+    QgsProject.instance().removeMapLayers([lyr.id() for lyr in extra])   # closes their tabs
+    H.settle(0.3)
 
 # Visualize Statistics: the area of the Residential parcels, with parcels
 # selected on the map shown in each bar; then split by owner type

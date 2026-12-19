@@ -11,7 +11,9 @@ plugin menu (the four tools and Settings; each tool has its own Help), the
 keyboard-shortcut registration,
 the layer context-menu entry and the open tool windows.  The tools
 themselves live in ``ui/``; each is shown by a ``ToolHost`` as a window or
-a dock.
+a dock.  Attribute Explorer windows hold one tab per layer
+(``ui/explorer_tabs.py``): a layer's table opens in its tab, or in a new
+tab of the Explorer window used last.
 """
 
 import json
@@ -41,7 +43,8 @@ class AttributeTableStudioPlugin:
         self.actions = {}
         self.menu_actions = []
         self.context_action = None
-        self.explorers = {}          # layer id -> ToolHost
+        self.explorers = {}          # layer id -> ExplorerTab (its Explorer and window)
+        self.explorer_hosts = []     # Explorer windows (ToolHosts), the one used last first
         self.pivot_host = None
         self.plot_hosts = []         # Data Plot windows (the first is the main one)
         self.compare_host = None
@@ -110,6 +113,7 @@ class AttributeTableStudioPlugin:
         self._connect(project.writeMapLayer, SUB.write_layer)
         self._connect(project.writeProject, SUB.write_project)
         self._connect(QApplication.instance().aboutToQuit, self._close_all)
+        self._connect(QApplication.instance().focusChanged, self._on_focus_changed)
         self._restore_forgotten_filters(list(project.mapLayers().values()))
         self.apply_table_keys()
         self._warn_standalone_compare()
@@ -188,8 +192,9 @@ class AttributeTableStudioPlugin:
             self.toolbar = None
 
     def _close_all(self):
-        for host in list(self.explorers.values()):
+        for host in list(self.explorer_hosts):
             host.close()
+        self.explorer_hosts = []
         self.explorers = {}
         for host in [self.pivot_host, self.compare_host] + list(self.plot_hosts):
             if host is not None:
@@ -273,9 +278,11 @@ class AttributeTableStudioPlugin:
                 mgr.setKeySequence(owner, seq)
         settings.set_raw("explorer/takenKeys", "{}")
 
-    def open_explorer(self, layer=None, scope=None):
-        """Open (or raise) the explorer of *layer* (default: active layer);
-        *scope* ('all', 'selected', 'map') sets its starting View scope."""
+    def open_explorer(self, layer=None, scope=None, target=None):
+        """Show the Explorer of *layer* (default: the active layer): its tab
+        if it has one, else a new tab of the Explorer window used last (or of
+        *target*, the window whose + was used), else a new window.  *scope*
+        ('all', 'selected', 'map') sets its starting View scope."""
         if layer is None:
             layer = self.iface.activeLayer()
         if not isinstance(layer, QgsVectorLayer):
@@ -288,31 +295,93 @@ class AttributeTableStudioPlugin:
             self.iface.messageBar().pushMessage("Attribute Explorer", text,
                                                 level=MSG_INFO, duration=6)
             return None
-        host = self.explorers.get(layer.id())
-        if host is not None:
-            host.show_and_raise()
+        tab = self.explorers.get(layer.id())
+        if tab is not None:
+            tab.show_and_raise()
+            self._mark_used(tab.host)
             if scope:
-                host.panel.set_view_scope(scope)
-            return host.panel
+                tab.panel.set_view_scope(scope)
+            return tab.panel
 
         from .ui.attribute_explorer import ExplorerPanel
-        from .ui.tool_host import ToolHost
+        from .ui.explorer_tabs import ExplorerTab
         panel = ExplorerPanel(self.iface, layer, self._shortcut_text())
         if scope and scope != "all":
             panel.set_view_scope(scope)
-        host = ToolHost(self.iface, panel, "explorer", icons.tool(icons.EXPLORER),
-                        QSize(1600, 820))
         panel.openPivotRequested.connect(self.open_pivot)
         panel.openPlotRequested.connect(
             lambda lyr, ptype: self.open_data_plot(lyr, scope="explorer",
                                                    new_type=ptype or None))
         panel.layerChangeRequested.connect(self._switch_explorer_layer)
-        panel.titleChanged.connect(host.refresh_title)
-        host.closed.connect(self._on_explorer_closed)
-        cascade = sum(1 for h in self.explorers.values() if not h.is_docked)
-        self.explorers[layer.id()] = host
-        host.open(cascade=cascade)
+        host = target if target in self.explorer_hosts else self._tab_window()
+        if host is None:
+            host = self._new_explorer_window(panel)
+        else:
+            host.panel.add_panel(panel)
+            host.show_and_raise()
+        self.explorers[layer.id()] = ExplorerTab(panel, host)
+        self._mark_used(host)
         return panel
+
+    def _tab_window(self):
+        """The Explorer window a new tab goes to: the one used last, when
+        tables open in tabs (and it has its tab row)."""
+        if settings.value("explorer/openIn") == "window":
+            return None
+        for host in self.explorer_hosts:
+            if host.panel.tabbed:
+                return host
+        return None
+
+    def _new_explorer_window(self, panel):
+        """A new Explorer window (or dock panel) showing *panel*."""
+        from .ui.explorer_tabs import ExplorerTabs
+        from .ui.tool_host import ToolHost
+        tabs = ExplorerTabs(tabbed=settings.value("explorer/openIn") != "window")
+        tabs.add_panel(panel)
+        host = ToolHost(self.iface, tabs, "explorer", icons.tool(icons.EXPLORER),
+                        QSize(1600, 820))
+        tabs.titleChanged.connect(host.refresh_title)
+        tabs.used.connect(lambda h=host: self._mark_used(h))
+        tabs.tabClosed.connect(self._on_tab_closed)
+        tabs.emptied.connect(host.close)
+        tabs.addRequested.connect(lambda lyr, h=host: self.open_explorer(lyr, target=h))
+        tabs.moveRequested.connect(lambda p, h=host: self._move_to_new_window(h, p))
+        host.closed.connect(self._on_explorer_closed)
+        cascade = sum(1 for h in self.explorer_hosts if not h.is_docked)
+        self.explorer_hosts.insert(0, host)
+        host.open(cascade=cascade)
+        return host
+
+    def _mark_used(self, host):
+        if host in self.explorer_hosts and self.explorer_hosts[0] is not host:
+            self.explorer_hosts.remove(host)
+            self.explorer_hosts.insert(0, host)
+
+    def _on_focus_changed(self, _old, now):
+        """Typing or clicking in an Explorer window makes it the one used
+        last (where the next table opens)."""
+        w = now
+        while w is not None:
+            if getattr(w, "is_explorer_tabs", False):
+                for host in self.explorer_hosts:
+                    if host.panel is w:
+                        self._mark_used(host)
+                        return
+                return
+            w = w.parentWidget()
+
+    def _move_to_new_window(self, host, panel):
+        """Move to New Window: the tab, with its filters, sort and edits,
+        in a new Explorer window of its own."""
+        tabs = host.panel
+        if tabs.count() < 2:
+            return
+        tab = next((t for t in self.explorers.values() if t.panel is panel), None)
+        tabs.take_panel(panel)
+        new_host = self._new_explorer_window(panel)
+        if tab is not None:
+            tab.host = new_host
 
     def _switch_explorer_layer(self, panel, layer):
         other = self.explorers.get(layer.id())
@@ -323,23 +392,30 @@ class AttributeTableStudioPlugin:
         if not panel.confirm_close("switch"):
             panel.revert_combo()
             return
-        for lid, host in list(self.explorers.items()):
-            if host.panel is panel:
+        for lid, tab in list(self.explorers.items()):
+            if tab.panel is panel:
                 del self.explorers[lid]
-                self.explorers[layer.id()] = host
+                self.explorers[layer.id()] = tab
                 break
         panel.set_layer(layer)
 
     def _on_explorer_closed(self, host):
-        for lid, h in list(self.explorers.items()):
-            if h is host:
+        if host in self.explorer_hosts:
+            self.explorer_hosts.remove(host)
+        for lid, tab in list(self.explorers.items()):
+            if tab.host is host:
+                del self.explorers[lid]
+
+    def _on_tab_closed(self, panel):
+        for lid, tab in list(self.explorers.items()):
+            if tab.panel is panel:
                 del self.explorers[lid]
 
     def explorer_for(self, layer):
         if layer is None:
             return None
-        host = self.explorers.get(layer.id())
-        return host.panel if host is not None else None
+        tab = self.explorers.get(layer.id())
+        return tab.panel if tab is not None else None
 
     # ====================================================================
     # PIVOT TABLE
@@ -457,9 +533,9 @@ class AttributeTableStudioPlugin:
 
     def _on_layers_removed(self, layer_ids):
         for lid in layer_ids:
-            host = self.explorers.pop(lid, None)
-            if host is not None:
-                host.close()
+            tab = self.explorers.pop(lid, None)
+            if tab is not None:
+                tab.close()
             SUB.release(lid)
         if self.pivot_host is not None:
             panel = self.pivot_host.panel
@@ -480,8 +556,9 @@ class AttributeTableStudioPlugin:
                     "project)", PLUGIN_NAME, MSG_INFO)
 
     def _on_project_cleared(self):
-        for host in list(self.explorers.values()):
+        for host in list(self.explorer_hosts):
             host.close()
+        self.explorer_hosts = []
         self.explorers = {}
         if self.pivot_host is not None:
             self.pivot_host.panel.set_layer(None)

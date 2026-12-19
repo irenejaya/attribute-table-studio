@@ -157,6 +157,7 @@ class LayerSearchPopup(QFrame):
         self.theme = theme
         self.layers = {}                         # layer id -> layer (rows shown)
         self.total = 0
+        self.anchor = None                       # opens under this widget (default: the box)
         self.setObjectName("gtsLayerPopup")
         self.setStyleSheet(
             f"QFrame#gtsLayerPopup {{ background: {theme.card}; "
@@ -325,14 +326,15 @@ class LayerSearchPopup(QFrame):
         width = (self.tree.sizeHintForColumn(0) + self.tree.sizeHintForColumn(1)
                  + 3 * self.tree.indentation() + 40
                  + self.tree.verticalScrollBar().sizeHint().width())
-        screen = self.combo.screen().availableGeometry()
-        width = max(self.combo.width(), 320, min(width, int(screen.width() * 0.6)))
+        at = self.anchor or self.combo
+        screen = at.screen().availableGeometry()
+        width = max(at.width(), 320, min(width, int(screen.width() * 0.6)))
         self.search.ensurePolished()
         height = (min(rows, self.MAX_ROWS) * row_h + 8 + self.search.height()
                   + self.count_label.sizeHint().height() + 20)
-        pos = self.combo.mapToGlobal(QPoint(0, self.combo.height()))
+        pos = at.mapToGlobal(QPoint(0, at.height()))
         if pos.y() + height > screen.bottom():
-            pos = self.combo.mapToGlobal(QPoint(0, -height))
+            pos = at.mapToGlobal(QPoint(0, -height))
         pos.setX(max(screen.left(), min(pos.x(), screen.right() - width)))
         self.setGeometry(QRect(pos, QSize(width, height)))
         self.show()

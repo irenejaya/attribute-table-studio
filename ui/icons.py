@@ -89,6 +89,11 @@ FORM_SELECT = "/mIconFormSelect.svg"
 CONDITIONAL = "/mActionConditionalFormatting.svg"
 SELECTED_TOP = "/mActionSelectedToTop.svg"
 SORT = "/sort.svg"
+# Explorer tabs
+NEW_TAB = "/mActionAdd.svg"                 # + after the tabs
+EDITS_UNSAVED = "/mIconEditableEdits.svg"   # the tab's pencil with unsaved edits
+CLOSE_TAB = "/mActionRemove.svg"
+NEW_WINDOW = "/mActionNewMap.svg"           # Move to New Window
 SORT_REVERSE = "/sort-reverse.svg"
 PAN_SELECTED = "/mActionPanToSelected.svg"
 FLASH = "/mActionHighlightFeature.svg"

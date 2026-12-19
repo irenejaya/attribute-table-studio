@@ -1,11 +1,12 @@
-# dev-v7 plan: tabs in Attribute Explorer (draft)
+# dev-v7 plan: tabs in Attribute Explorer
 
 Several layers' tables in one Attribute Explorer window, one tab per layer,
 as ArcGIS Pro's attribute table does. Today each layer opens in a window of
 its own (or a dock panel of its own, which QGIS tabs with the others at the
 bottom of the map).
 
-Status: **plan**, for version 1.6 on dev-v7. Nothing is built yet.
+Status: round 1 **built** on dev-v7, for version 1.6 (see Round 1 built).
+Round 2 is not started.
 
 ## Decisions
 
@@ -47,8 +48,8 @@ Docked under the map, the tabs on top of the panel:
   end when long; the tooltip shows the full name, the layer's group path in
   the Layers panel and its number of records.
 - **Editing**: a pencil before the icon while the layer is being edited,
-  with the unsaved-edits mark when it has unsaved edits, as the Layers panel
-  shows (Sample roads in the mock-up).
+  yellow, or orange with unsaved edits, as the Layers panel shows (Sample
+  roads in the mock-up).
 - **The close button** is a thin grey cross, not the style's red square. It
   brightens on a rounded grey square when the pointer is over it.
 - **Spacing**: the cross is as far from the tab's right edge as the icon is
@@ -65,10 +66,10 @@ Docked under the map, the tabs on top of the panel:
   already has a tab goes to its tab.
 - **More tabs than fit**: the row scrolls, with arrows at its end. No limit
   on the number of tabs.
-- **Keys**: Ctrl+Tab and Ctrl+Shift+Tab (also Ctrl+PageDown and
-  Ctrl+PageUp) go to the next and previous tab; Ctrl+F4 closes the current
-  tab. Ctrl+W stays New field, as in QGIS's attribute table. Round 1 checks
-  these against the Explorer's keys and QGIS's before they are fixed.
+- **Keys**: Ctrl+PageDown and Ctrl+PageUp go to the next and previous tab;
+  Ctrl+F4 closes the current tab. Ctrl+Tab and Ctrl+Shift+Tab do too in the
+  Explorer's own window; docked they stay QGIS's (see Round 1 built).
+  Ctrl+W stays New field, as in QGIS's attribute table.
 
 ## How it behaves
 
@@ -122,8 +123,8 @@ one memory budget across the tabs.
    reordering and keys.
 4. **Move to New Window**.
 5. **The setting** (a tab or its own window).
-6. **Tests** on QGIS 4.4 then 3.44, Help (the Explorer's Overview picture
-   with the tab row, and a section on tabs), README, the 1.6 changelog,
+6. **Tests** on QGIS 4.4 then 3.44, Help (a Tabs page with a picture of
+   the tab row, and a section on tabs), README, the 1.6 changelog,
    screenshots.
 
 ### Round 2
@@ -160,16 +161,50 @@ one memory budget across the tabs.
 
 Existing tests and the picture scripts reach a layer's window through
 `plugin.explorers` (41 places in six test files and the two picture
-scripts); they change to the new way of finding a layer's tab.
+scripts). They work unchanged (see Round 1 built).
 
-When round 1 is built, this plan gets the times for switching tabs and for
-opening ten tabs, on made-up layers, QGIS 4.4 and 3.44.
-
-## To confirm before round 1
+## Confirmed before round 1
 
 1. **One table open**: the tab row shows with a single tab, so + is there
-   and the window looks the same with one table or many. The other way is
-   to hide the row until a second table opens.
-2. **Ctrl+F4** to close a tab, as Ctrl+W is New field.
-3. **New tabs at the end** of the row. The other way is next to the current
-   tab.
+   and the window looks the same with one table or many.
+2. **Ctrl+F4** closes a tab, as Ctrl+W is New field.
+3. **New tabs go at the end** of the row.
+
+## Round 1 built
+
+- **Where**: `ui/explorer_tabs.py`. The Explorer window (or its dock panel)
+  holds the tab row above a stack of Explorers, each today's Explorer
+  unchanged. `plugin.py` keeps the list of Explorer windows, the one used
+  last first, and the tab of each layer.
+- **Keys**: QGIS already uses Ctrl+Tab (Toggle Panel Visibility) and
+  Ctrl+Shift+Tab (Toggle Map Only), so the Explorer takes them only in its
+  own window; docked they stay QGIS's. Ctrl+PageDown, Ctrl+PageUp and
+  Ctrl+F4 are free in QGIS 3.44 and 4.4 and work docked or not.
+- **Old tests unchanged**: `plugin.explorers` still maps a layer to
+  something that works as its window did (`panel`, `host`,
+  `show_and_raise`, `close`, docking), so the 41 places keep working. One
+  check changed: docked, the Explorer is inside the dock panel instead of
+  being it.
+- **The tab's look**: the pencil, icon and name are drawn, not laid out as
+  child widgets (Qt's layout of those went stale when the name or the bold
+  changed). Each tab is sized for its own font, bold when shown, and sized
+  again when it is shown or hidden. Qt leaves a different gap between a
+  tab's name and its cross: about 12 px in Qt 6, 3 px in Qt 5. The window
+  measures it when first shown and makes up the rest, so the cross is
+  18 px after the name in QGIS 3.44 and 4.4, and 10 px from the tab's right
+  edge, as the icon is from its left.
+- **Tests**: `test_explorer_tabs_qgis.py` (14 tests, the list above). The
+  buttons sweep has a tab row test: both crosses, +, and the four commands
+  of a tab's menu.
+
+Timing on made-up GeoPackage layers of 20,000 records (10 fields), headless
+in the build container; a desktop will differ:
+
+| | QGIS 4.4 | QGIS 3.44 |
+| --- | --- | --- |
+| A new tab shows (median, slowest of 10) | 130 ms, 442 ms | 132 ms, 405 ms |
+| Its table and statistics ready (median, slowest) | 329 ms, 644 ms | 309 ms, 554 ms |
+| Ten tabs opened one after another | 3.6 s | 3.3 s |
+| Switching tabs, the window redrawn (median, slowest of 40) | 45 ms, 58 ms | 29 ms, 43 ms |
+
+The slowest open is the first one, which also makes the window.

@@ -11,17 +11,13 @@ One QGIS plugin, one toolbar, four tools for working with attribute tables:
 
 Supports **QGIS 3.40 LTR+ (Qt5) and QGIS 4.x (Qt6)**, light and dark themes.
 
-**New in version 1.4**: **Data Plot**, a fourth tool for plots of a layer's
-records: bar, line, combo and pie charts, histograms, box plots, scatter
-plots and scatter plot matrices, data clocks, calendar and matrix heat
-charts and QQ plots, with ArcGIS Pro's options for each, live records
-(all, Explorer filtered, selected or the map extent) and selection both
-ways. Attribute Explorer opens it from a new **Data Plot** button in its
-top bar. The settings cards of Visualize Statistics and the Pivot Table
-chart now line their boxes up. Version 1.3 brought Freeze Column, the Pivot
-Table chart, Compare's changed fields and a much faster Attribute Explorer
-on big layers. The full list of changes is in the changelog of
-`metadata.txt`.
+**New in version 1.6**: **tabs in Attribute Explorer**, as in ArcGIS Pro's
+attribute table: several layers' tables in one window, one tab per layer,
+each tab keeping its own filters, sort, selection and edits (see
+[Tabs](#tabs)). Version 1.5 brought Transposed View, buttons that work as
+QGIS's attribute table, and Compare matching by location with a Map row;
+version 1.4 brought Data Plot, a fourth tool with the twelve plot types of
+ArcGIS Pro. The full list of changes is in the changelog of `metadata.txt`.
 
 Inspired by Microsoft's [Data Wrangler](https://marketplace.visualstudio.com/items?itemName=ms-toolsai.datawrangler)
 extension for Visual Studio Code — see [Acknowledgements](#acknowledgements).
@@ -30,7 +26,7 @@ extension for Visual Studio Code — see [Acknowledgements](#acknowledgements).
 
 ## Install
 
-1. Build the zip: `python scripts/package.py` → `dist/attribute_table_studio-1.4.zip`
+1. Build the zip: `python scripts/package.py` → `dist/attribute_table_studio-1.6.zip`
 2. QGIS → *Plugins › Manage and Install Plugins › Install from ZIP*.
 3. If the standalone *Geometry and Table Compare* plugin is installed, disable
    it — Attribute Table Studio includes it (the plugin warns when both are enabled).
@@ -42,6 +38,8 @@ size and position. The **Dock** button at the top right of each tool docks it
 into the QGIS main window — and undocks it again — keeping filters, results
 and selections. *Plugins › Attribute Table Studio › Settings* can open each tool
 docked by default, like *Open attribute table as docked window* in QGIS.
+An Attribute Explorer window holds a tab per layer and docks as one panel,
+its tabs on top.
 
 ## Help
 
@@ -59,7 +57,8 @@ tab, **More details**, keeps the full written help.
 Open it from the toolbar, the plugin menu, a vector layer's right-click menu
 (*Open in Attribute Explorer*) or the keyboard shortcut (**Ctrl+Alt+T** is
 proposed and only assigned when no other command uses it; change it in
-*Settings › Keyboard Shortcuts*). Each layer gets its own explorer. The
+*Settings › Keyboard Shortcuts*). A layer's table opens in a tab of the
+Explorer window used last, one tab per layer (see [Tabs](#tabs)). The
 number beside the Layer box is the layer's record count, followed in brackets
 by the records shown in the table when that is different: **9,434 (484)**.
 
@@ -202,6 +201,51 @@ by the records shown in the table when that is different: **9,434 (484)**.
   cut / paste, *Ctrl+A* select all, *Ctrl+R* invert, *Ctrl+Shift+A* deselect,
   *Ctrl+J* / *Ctrl+P* zoom / pan to the selection, *Ctrl+W* new field,
   *Ctrl+L* delete field, *Ctrl+I* field calculator.
+
+### Tabs
+
+Several layers' tables share one Attribute Explorer window, one tab per
+layer, as in ArcGIS Pro's attribute table. Each tab is a whole Explorer:
+its filters, sort, selection, view (Table, Form or Transposed) and edit
+session stay with it while another tab is shown.
+
+![Tabs](docs/screenshots/dark_tabs.png)
+
+- **Opening a table** (the toolbar, the plugin menu, a layer's right-click
+  menu, the shortcut, or F6 when that setting is on) shows the layer's tab
+  if it has one; otherwise the table opens in a new tab at the end of the
+  Explorer window used last.
+- **A tab** shows the layer's icon and name, a pencil while the layer is
+  being edited (yellow, or orange with unsaved edits, as in the Layers
+  panel) and a close cross. Hover it for the full name, the layer's groups
+  in the Layers panel and its record count.
+- **Click** a tab to show it; **middle-click** it or click its cross to
+  close it; **drag** it along the row to change the order.
+- **Right-click** a tab: *Close*, *Close Others*, *Close All*, *Move to New
+  Window* (the tab, with its filters, sort and edits, in a window of its
+  own; new tables then open in whichever window was used last).
+- **+** after the last tab opens the layer list: type to search the layers
+  and their groups, then click a layer (or press Enter) to open its table
+  in a new tab of this window. A layer that has a tab goes to its tab.
+- **Keys**: *Ctrl+PageDown* / *Ctrl+PageUp* the next / previous tab,
+  *Ctrl+F4* closes the tab. In the Explorer's own window *Ctrl+Tab* /
+  *Ctrl+Shift+Tab* switch tabs too; docked they stay QGIS's (*Toggle Panel
+  Visibility*, *Toggle Map Only*). *Ctrl+W* stays *New field*, as in
+  QGIS's attribute table.
+- **Unsaved edits**: closing a tab asks as closing the window did (*Save
+  and close*, *Close and keep layer edits*, *Cancel*). Closing the window,
+  *Close Others* or *Close All* asks once and lists the layers with unsaved
+  edits.
+- **The Layer box** changes the shown tab's layer, or goes to the chosen
+  layer's tab if it has one.
+- **Docked**, the whole window is one panel with its tabs on top; the Dock
+  button of any tab docks or undocks it.
+- A layer removed from the project closes its tab; the last tab closing
+  closes the window. Pivot Table, Data Plot and Visualize Statistics keep
+  following the tab they came from, shown or not.
+- *Settings › Open each layer's table in*: *A tab in one window* (the
+  default) or *Its own window*, as before version 1.6. Windows already open
+  stay as they are.
 
 ### Visualize Statistics
 

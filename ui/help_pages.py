@@ -55,7 +55,7 @@ EXPLORER = [
         [
             I("layer_combo", "Layer",
               "The layer the table shows. Pick another one, or drag a layer here from "
-              "the Layers panel."),
+              "the Layers panel; a layer that has a tab goes to its tab."),
             I("active_btn", "Load active layer",
               "Switch to the layer selected in the Layers panel.", icons.REFRESH),
             I("count_label", "Record count",
@@ -105,8 +105,8 @@ EXPLORER = [
               "follows the column filters. Click again to show every feature.",
               icons.QUERY),
             I("dock_btn", "Dock",
-              "Dock the window into QGIS, and undock it again; filters and results stay.",
-              icons.DOCK),
+              "Dock the window into QGIS, with all its tabs, and undock it again; filters "
+              "and results stay.", icons.DOCK),
             I("edit_bar.more_btn", "More",
               "The feature form, copy rows or a cell, set a cell to NULL, review unsaved "
               "changes, Layer Properties, the native attribute table, feature actions "
@@ -123,6 +123,43 @@ EXPLORER = [
         ],
         crops=[["layer_combo", "count_label"], ["view_btn", "dock_btn", "edit_bar.more_btn"],
                ["@status"]]),
+
+    Tab("explorer_tabs", "Tabs",
+        "Each layer's table opens in a tab of the Explorer window used last, one tab "
+        "per layer, as in ArcGIS Pro's attribute table. Each tab keeps its own "
+        "filters, sort, selection, view and edits while another tab is shown.",
+        [
+            I("@tab:0", "The shown tab",
+              "Bold, with a coloured line along its top. Click another tab to show its "
+              "table; drag a tab along the row to change the order."),
+            I("@pencil:1", "Being edited",
+              "A yellow pencil while the layer is being edited, orange when it has "
+              "unsaved edits, as in the Layers panel.", icons.TOGGLE_EDIT),
+            I("@tabicon:2", "Layer icon and name",
+              "Polygon, line, point or table, as in the Layers panel. Hover the tab for "
+              "the full name, the layer's groups and its record count."),
+            I("@close:3", "Close",
+              "Close the tab (or middle-click it, or press Ctrl+F4). A layer with unsaved "
+              "edits asks first: Save and close, Close and keep layer edits, or Cancel."),
+            I("@add", "New tab",
+              "Open another layer's table in a new tab of this window: type to search the "
+              "layers and their groups, then click one (or press Enter). A layer that "
+              "has a tab goes to its tab.", icons.NEW_TAB),
+        ],
+        notes=[
+            "Right-click a tab for Close, Close Others, Close All and Move to New "
+            "Window (the tab, with its filters, sort and edits, in a window of its own; "
+            "new tables then open in whichever window was used last).",
+            "Ctrl+PageDown and Ctrl+PageUp show the next and previous tab. In the "
+            "Explorer's own window Ctrl+Tab and Ctrl+Shift+Tab do too; docked they stay "
+            "QGIS's (Toggle Panel Visibility, Toggle Map Only).",
+            "Closing the window, Close Others or Close All asks once and lists the "
+            "layers with unsaved edits.",
+            "Docked, the whole window is one panel with its tabs on top.",
+            "Settings, Open each layer's table in: A tab in one window (the default) or "
+            "Its own window, as before version 1.6.",
+        ],
+        crops=[["@row"]]),
 
     Tab("explorer_statistics", "Statistics & filters",
         "Above every column: its statistics, its name and a filter box. The "

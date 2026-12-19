@@ -10,6 +10,9 @@ PREFIX = "AttributeTableStudio"
 
 DEFAULTS = {
     "explorer/openDocked": False,
+    # each layer's table opens in a tab of the Explorer window used last
+    # ("tab") or in a window of its own ("window", as before version 1.6)
+    "explorer/openIn": "tab",
     "pivot/openDocked": False,
     "plot/openDocked": False,
     "compare/openDocked": False,
